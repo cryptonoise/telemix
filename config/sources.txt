@@ -1,0 +1,21 @@
+# ============================================================================
+# Источники плейлистов (M3U). По одной ссылке в строке, порядок = приоритет:
+# при равном качестве выше будут потоки из источников, стоящих выше.
+# Добавить:   iptv sources add URL      Удалить: iptv sources remove URL
+# Проверить:  iptv sources test
+# Строки с # игнорируются.
+# ============================================================================
+
+# Российский плейлист проекта ngrch/iptv (основной и расширенный)
+https://ngrch.github.io/iptv/ru.m3u
+https://ngrch.github.io/iptv/ru_full.m3u
+
+# iptv-org: каналы России
+https://iptv-org.github.io/iptv/countries/ru.m3u
+
+# Другие публичные источники (раскомментируйте после проверки: iptv sources test).
+# Они перечислены как источники у ngrch/iptv; точные адреса плейлистов смотрите на их страницах:
+#   m3u.su                          https://m3u.su
+#   loganettv/playlists             https://github.com/loganettv/playlists
+#   Dimonovich/TV                   https://github.com/Dimonovich/TV
+#   Rafail1082GitHUB/rafail1982.ru  https://github.com/Rafail1082GitHUB/rafail1982.ru
