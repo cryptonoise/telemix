@@ -14,7 +14,7 @@ telemix.py — Telemix: сам собирает плейлист RU-канало
 Только стандартная библиотека Python 3.8+.
 """
 
-VERSION = "0.4"
+VERSION = "0.5"
 
 import argparse
 import configparser
@@ -59,6 +59,7 @@ REPORTS_DIR = os.path.join(DATA_DIR, "reports")
 STATE_FILE = os.path.join(DATA_DIR, "state.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "history.jsonl")
 LOCK_FILE = os.path.join(DATA_DIR, "telemix.lock")
+PROGRESS_FILE = os.path.join(DATA_DIR, "progress.txt")   # что сейчас делает идущее обновление
 LOG_FILE = os.path.join(LOG_DIR, "telemix.log")
 
 PL_MAIN = "playlist.m3u"
@@ -224,6 +225,8 @@ class UI:
 
     def stage(self, n, title):
         log.info("--- %d. %s", n, title)
+        self.stage_name = "%d/4 %s" % (n, title)
+        write_progress(self.stage_name)
         self.out("\n%s%s %d. %s %s%s" % (self.H, "━━", n, title, "━" * max(4, 52 - len(title)), self.N))
 
     def item(self, text, kind="ok"):
@@ -243,14 +246,15 @@ class Spin:
 
     def set(self, text):
         self.text = text
+        write_progress("%s — %s" % (getattr(self.ui, "stage_name", ""), text))
 
     def done_text(self, text):
         self.final = text
 
     def _run(self):
-        i = 0
+        i, t0 = 0, time.time()
         while not self._stop.is_set():
-            sys.stdout.write("\r\033[2K  %s%s%s %s" % (self.ui.H, UI.FRAMES[i % len(UI.FRAMES)], self.ui.N, self.text))
+            spin_line(self.ui, i, self.text, time.time() - t0)
             sys.stdout.flush()
             i += 1
             self._stop.wait(0.1)
@@ -277,6 +281,22 @@ class Spin:
 
 
 ui = UI()
+
+
+def spin_line(ui_, i, text, elapsed):
+    """Одна строка анимации; обрезается по ширине окна, чтобы не переносилась."""
+    tail = " (%s)" % human_dur(elapsed)
+    width = max(20, shutil.get_terminal_size().columns - len(tail) - 5)
+    if len(text) > width:
+        text = text[:width - 1] + "…"
+    sys.stdout.write("\r\033[2K  %s%s%s %s%s%s%s" % (ui_.H, UI.FRAMES[i % len(UI.FRAMES)], ui_.N, text, ui_.D, tail, ui_.N))
+
+
+def write_progress(text):
+    try:
+        atomic_write(PROGRESS_FILE, text)
+    except OSError:
+        pass
 
 
 def now_str():
@@ -892,6 +912,7 @@ def check_all(items, cfg, sample, label="проверка", spin=None):
     results, sems, sems_lock = {}, {}, threading.Lock()
     deadline_all = time.time() + cfg.i("max_run_minutes") * 60
     total, done, step = len(order), 0, max(1, len(order) // 10)
+    started = last_shown = time.time()
     log.info("%s: %d потоков, %d параллельно", label, total, cfg.i("workers"))
     with ThreadPoolExecutor(max_workers=cfg.i("workers")) as ex:
         futs = {ex.submit(check_stream, u, o, cfg, sample, deadline_all, sems, sems_lock): u for u, o in order}
@@ -901,8 +922,12 @@ def check_all(items, cfg, sample, label="проверка", spin=None):
             if done % step == 0 or done == total:
                 ok = sum(1 for x in results.values() if x["ok"])
                 log.info("  %d/%d проверено, рабочих: %d", done, total, ok)
-                if spin:
-                    spin.set("%s: %d из %d, рабочих %d" % (label, done, total, ok))
+            if spin and (time.time() - last_shown >= 1 or done == total):
+                last_shown = time.time()
+                left = (last_shown - started) / done * (total - done)
+                eta = ", осталось ≈ %s" % human_dur(left) if done >= 50 and left >= 1 else ""
+                spin.set("%s: %d из %d, рабочих %d%s" % (
+                    label, done, total, sum(1 for x in results.values() if x["ok"]), eta))
     return results
 
 
@@ -925,7 +950,7 @@ def ffprobe_resolution(url, opts, cfg):
         cmd += ["-referer", h["Referer"]]
     cmd.append(url)
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=14).stdout.strip().split("\n")[0]
+        out = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=14).stdout.strip().split("\n")[0]
         m = re.match(r"(\d+)x(\d+)", out)
         if m:
             return int(m.group(1)), int(m.group(2))
@@ -1140,7 +1165,7 @@ def probe_audio_langs(url, opts, cfg):
         cmd += ["-referer", h["Referer"]]
     cmd.append(url)
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=16).stdout
+        out = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=16).stdout
         return [x.strip().lower() for x in out.split() if x.strip()]
     except Exception:
         return []
@@ -1853,9 +1878,6 @@ def cmd_update(cfg, args):
                                                  stats["excluded"], stats["merged"],
                                                  ("; сверх лимита %d" % stats["trimmed"]) if stats["trimmed"] else ""),
                 "info")
-        if not can_probe and cfg.b("ru_filter"):
-            ui.item("ffprobe не установлен: мировые бренды из смешанных источников не берутся "
-                    "(для них нужна проверка звуковой дорожки: apt install ffmpeg)", "info")
 
         ui.stage(2, "Проверка потоков")
         results = {}
@@ -1886,7 +1908,10 @@ def cmd_update(cfg, args):
                 if r and 0 <= c["src"] < len(per_src) and not r.get("skipped"):
                     per_src[c["src"]]["good" if r["ok"] else "bad"] += 1
         chans = finalize_channels(cfg, chans, results, rules, state.get("urls", {}))
-        apply_ffprobe(cfg, chans)
+        if can_probe:
+            with ui.spin("Уточняю качество потоков") as sp:
+                sp.set("Уточняю качество потоков")
+                apply_ffprobe(cfg, chans)
         stats["limited"] = limit_channels(cfg, chans)
         ui.item("Каналов с рабочими потоками: %d (потоков: %d)" % (
             len(chans), sum(len(c["streams"]) for c in chans.values())), "ok")
@@ -1953,6 +1978,50 @@ def cmd_update(cfg, args):
         except OSError:
             pass
         return 1
+
+
+def update_running():
+    try:
+        with Lock():
+            return False
+    except Busy:
+        return True
+
+
+def follow_update():
+    """Обновление уже запущено другим процессом: показываем его ход и ждём результата."""
+    ui.out("\n  Обновление уже идёт (запущено раньше). Показываю ход, дождитесь окончания.")
+    ui.out("  %sCtrl+C закроет только этот показ, само обновление продолжится.%s" % (ui.D, ui.N))
+    if not ui.tty:
+        print("Обновление уже идёт, жду окончания…", flush=True)
+    i, t0, last = 0, time.time(), None
+    if ui.tty:
+        sys.stdout.write("\033[?25l")
+    try:
+        while update_running():
+            for _ in range(10):
+                try:
+                    with open(PROGRESS_FILE, encoding="utf-8") as f:
+                        text = f.read().strip() or "Идёт обновление"
+                except OSError:
+                    text = "Идёт обновление"
+                if ui.tty:
+                    spin_line(ui, i, text, time.time() - t0)
+                    sys.stdout.flush()
+                elif text != last:
+                    print(text, flush=True)
+                last, i = text, i + 1
+                time.sleep(0.1)
+    finally:
+        if ui.tty:
+            sys.stdout.write("\r\033[2K\033[?25h")
+            sys.stdout.flush()
+    summary = load_json(STATE_FILE, {}).get("summary", {})
+    ok = summary.get("status") == "ok"
+    msg = "Обновление закончено: каналов %d" % summary.get("channels", 0) if ok else (
+        summary.get("message") or "Обновление завершилось без результата. Запустите: telemix update")
+    ui.item(msg, "ok" if ok else "err")
+    return 0 if ok else 2
 
 
 # ----------------------------------------------------------------------------
@@ -2067,8 +2136,15 @@ def main():
         with Lock():
             return cmd_update(cfg, args)
     except Busy:
-        print("Обновление уже идёт — подождите, пока закончится.")
-        return 3
+        try:
+            return follow_update()
+        except KeyboardInterrupt:
+            print("\n  Показ закрыт, обновление продолжается. Посмотреть снова: telemix update")
+            return 130
+    except KeyboardInterrupt:
+        sys.stdout.write("\r\033[2K\033[?25h\n  Обновление прервано, прежний плейлист не изменён.\n")
+        sys.stdout.flush()
+        os._exit(130)   # не ждём, пока доработают потоки проверки
 
 
 if __name__ == "__main__":

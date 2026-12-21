@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.4"
+VERSION="0.5"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -144,13 +144,14 @@ confirm() {  # confirm "вопрос"
   a="$(ask "$1 ${C_D}(Enter или 1 — да / 0 — нет)${C_N}" "")"
   case "$a" in ""|1|y|Y|д|Д|да) return 0 ;; *) return 1 ;; esac
 }
-# Для опасных действий (удаление) Enter не считается согласием: нужна явная «1».
-confirm_strict() {
-  local a
+# Удаление: Enter или 1 — да. Без терминала (или если ввод оборвался) ничего не удаляем, нужен --yes.
+confirm_delete() {  # confirm_delete "вопрос"
+  local a=""
   [ "$ASSUME_YES" = 1 ] && return 0
   [ "$HAVE_TTY" = 1 ] || return 1
-  a="$(ask "$1 ${C_D}(1 — да / Enter или 0 — нет)${C_N}" "")"
-  case "$a" in 1|y|Y|д|Д|да) return 0 ;; *) return 1 ;; esac
+  printf '  %s?%s %s %s(Enter или 1 — да / 0 — нет)%s: ' "$C_Y" "$C_N" "$1" "$C_D" "$C_N" >&2
+  IFS= read -r a <&3 || return 1
+  case "$a" in ""|1|y|Y|д|Д|да) return 0 ;; *) return 1 ;; esac
 }
 
 has_systemd() { [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }
@@ -315,6 +316,11 @@ install_pkg() {  # install_pkg "Описание" пакеты…
 }
 py_ok() { command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)'; }
 
+install_ffmpeg() {  # тихая зависимость: без неё Telemix работает, поэтому сбой установку не прерывает
+  command -v ffprobe >/dev/null 2>&1 && return 0
+  if [ "$PM" = apt ]; then install_pkg "Ставлю зависимости" --no-install-recommends ffmpeg 2>/dev/null || true
+  else install_pkg "Ставлю зависимости" ffmpeg 2>/dev/null || install_pkg "Ставлю зависимости" ffmpeg-free 2>/dev/null || true; fi
+}
 ensure_packages() {
   if py_ok; then ok "Python: $(python3 -V 2>&1 || true)"
   else install_pkg "Ставлю Python 3" python3 || die "не удалось поставить Python 3"
@@ -329,8 +335,7 @@ ensure_packages() {
   ok "Nginx запущен и включён в автозагрузку"
   if command -v certbot >/dev/null 2>&1; then ok "Certbot: $({ certbot --version 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1; } || true)"
   else install_pkg "Ставлю Certbot (для HTTPS)" certbot || warn "certbot не поставился — HTTPS настроить не получится (на RHEL нужен EPEL)"; fi
-  if command -v ffprobe >/dev/null 2>&1; then ok "ffprobe найден — точнее разрешение и проверка русской озвучки у мировых брендов"
-  else info "ffprobe не установлен (по желанию: apt install ffmpeg) — тогда Discovery, National Geographic и подобные берутся только с пометкой «Россия» в плейлисте"; fi
+  install_ffmpeg
 }
 
 # ---------------------------- код и настройки --------------------------------
@@ -533,20 +538,23 @@ setup_https() {  # 0 — HTTPS включён
   return 0
 }
 
-# ---------------------------- запуск первого обновления ----------------------
-start_first_update() {
-  if has_systemd; then
-    systemctl start --no-block telemix-update.service || warn "не удалось запустить обновление, запустите вручную: telemix update"
-  else
-    nohup "$BIN" update >>"$INSTALL_DIR/logs/first-run.log" 2>&1 &
-  fi
-  ok "Первое обновление запущено в фоне (занимает несколько минут)"
+# ---------------------------- сборка плейлиста -------------------------------
+PLAYLIST_OK=0
+playlist_ready() { grep -q '^#EXTINF' "$WWW_DIR/playlist.m3u" 2>/dev/null; }
+build_playlist() {  # идёт на переднем плане: этапы и анимацию показывает сам telemix
+  stage "Сборка плейлиста"
+  info "Обычно это занимает несколько десятков минут. Не закрывайте окно."
+  # </dev/null обязательно: при «curl | bash» в stdin лежит сам скрипт
+  if "$BIN" update </dev/null && playlist_ready; then PLAYLIST_OK=1
+  else warn "Плейлист собрать не удалось. Причина выше и в telemix status. Повторить: telemix update"; fi
 }
 
 final_screen() {  # final_screen URL
-  printf '\n%s' "$C_G"; line 58; printf '\n  Готово! Добавьте эту ссылку в плеер:\n\n      %s%s%s%s\n' "$C_B" "$1" "$C_N" "$C_G"; line 58
+  local c="$C_G" title="Готово! Плейлист собран. Добавьте эту ссылку в плеер:"
+  [ "$PLAYLIST_OK" = 1 ] || { c="$C_Y"; title="Telemix установлен, но плейлист пока пуст. Ссылка для плеера:"; }
+  printf '\n%s' "$c"; line 58; printf '\n  %s\n\n      %s%s%s%s\n' "$title" "$C_B" "$1" "$C_N" "$c"; line 58
   printf '%s\n' "$C_N"
-  printf '\n  Первое наполнение плейлиста займёт несколько минут. Узнать, как идут дела:\n'
+  [ "$PLAYLIST_OK" = 1 ] && info "Каналов в плейлисте: $(grep -c '^#EXTINF' "$WWW_DIR/playlist.m3u")"
   printf '    %stelemix status%s   состояние и время следующего обновления\n' "$C_B" "$C_N"
   printf '    %stelemix update%s   обновить прямо сейчас\n' "$C_B" "$C_N"
   printf '    %stelemix time%s     поменять время обновления (сейчас %s)\n' "$C_B" "$C_N" "$(cfg_get update_time)"
@@ -597,7 +605,7 @@ do_uninstall() {
   info "Папка $WWW_DIR: опубликованные файлы"
   info "Метка установки $MARK_DIR"
   printf '\n  %sНе удаляется:%s программы и зависимости (python3, git, nginx, certbot, ffmpeg), правила файервола, чужие сайты Nginx.\n\n' "$C_B" "$C_N"
-  confirm_strict "Откатиться и удалить всё перечисленное?" || { info "Ничего не удалено."; exit 0; }
+  confirm_delete "Откатиться и удалить всё перечисленное?" || { info "Ничего не удалено."; exit 0; }
   stage "Удаление"
   set +e; trap - ERR
   if has_systemd; then
@@ -696,11 +704,11 @@ do_setup() {
     if setup_https; then https_on=1; fi
   fi
 
-  stage "Расписание и запуск"
+  stage "Расписание"
   ok "Расписание: $(tx _apply-timers)"
-  start_first_update
   write_marker
-  ROLLBACK_ARMED=0
+  ROLLBACK_ARMED=0      # установка завершена: сбой или Ctrl+C при сборке плейлиста её не откатывают
+  build_playlist
 
   local scheme=http; [ "$https_on" = 1 ] && scheme=https
   final_screen "$scheme://$DOMAIN"
@@ -741,6 +749,7 @@ apply_upgrade() {   # выполняется уже новой версией с
   ok "Расписание: $(tx _apply-timers)"
   write_marker
   ROLLBACK_ARMED=0
+  if ! playlist_ready; then build_playlist; fi
   printf '\n%s' "$C_G"; line 58; printf '\n  Telemix обновлён до версии %s. Настройки и данные сохранены.\n' "$VERSION"; line 58; printf '%s\n\n' "$C_N"
 }
 
@@ -791,7 +800,7 @@ if [ "$DO_UNINSTALL" = 1 ]; then
   if [ "$INSTALLED" = 1 ]; then do_uninstall
   elif [ "$LEGACY" = 1 ]; then
     banner "Удаление прежней установки (iptv)"
-    confirm_strict "Удалить прежнюю установку?" && spin "Удаляю прежнюю установку" remove_legacy || info "Ничего не удалено."
+    confirm_delete "Удалить прежнюю установку?" && spin "Удаляю прежнюю установку" remove_legacy || info "Ничего не удалено."
   else die "Telemix не установлен на этом сервере"; fi
   exit 0
 fi
