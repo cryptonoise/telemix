@@ -14,7 +14,7 @@ telemix.py — Telemix: сам собирает плейлист RU-канало
 Только стандартная библиотека Python 3.8+.
 """
 
-VERSION = "0.5"
+VERSION = "0.6"
 
 import argparse
 import configparser
@@ -80,15 +80,15 @@ DEFAULTS = {
     "per_host_limit": "4",
     "timeout": "8",
     "check_budget": "14",
-    "max_run_minutes": "120",
+    "max_run_minutes": "180",
     "sample_bytes": "393216",
     "min_bytes": "16384",
     "min_speed_kbps": "400",
     "max_streams_per_channel": "3",
     "max_candidates_per_channel": "12",
     "wave1_candidates": "5",
-    "max_channels": "1000",
-    "max_check_channels": "1800",
+    "max_channels": "5000",
+    "max_check_channels": "8000",
     "ru_filter": "yes",
     "mom_category": "yes",
     "mom_category_name": "!Для мамы ❤",
@@ -207,6 +207,7 @@ class UI:
     NUMS = "①②③④⑤⑥⑦⑧⑨"
 
     def __init__(self):
+        self.started = None   # когда началось идущее обновление
         self.tty = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
         on = self.tty
         self.H, self.G, self.Y, self.R, self.D, self.B, self.N = (
@@ -254,7 +255,7 @@ class Spin:
     def _run(self):
         i, t0 = 0, time.time()
         while not self._stop.is_set():
-            spin_line(self.ui, i, self.text, time.time() - t0)
+            spin_line(self.ui, i, self.text, time.time() - t0, self.ui.started)
             sys.stdout.flush()
             i += 1
             self._stop.wait(0.1)
@@ -283,9 +284,9 @@ class Spin:
 ui = UI()
 
 
-def spin_line(ui_, i, text, elapsed):
+def spin_line(ui_, i, text, elapsed, started=None):
     """Одна строка анимации; обрезается по ширине окна, чтобы не переносилась."""
-    tail = " (%s)" % human_dur(elapsed)
+    tail = " (%s%s)" % (human_dur(elapsed), " · всего %s" % human_dur(time.time() - started) if started else "")
     width = max(20, shutil.get_terminal_size().columns - len(tail) - 5)
     if len(text) > width:
         text = text[:width - 1] + "…"
@@ -294,7 +295,7 @@ def spin_line(ui_, i, text, elapsed):
 
 def write_progress(text):
     try:
-        atomic_write(PROGRESS_FILE, text)
+        atomic_write(PROGRESS_FILE, "%d\n%s" % (ui.started or time.time(), text))
     except OSError:
         pass
 
@@ -668,6 +669,8 @@ def categorize(ch, rules):
         return ch["canon"]["group"]
     if any(s.get("kind") == "audio" for s in ch["streams"]):
         return "Радио"
+    if ZONE_RX.search(name):
+        return "Региональные"
     for g, rx in HEURISTICS:
         if rx.search(name):
             return g
@@ -1118,7 +1121,9 @@ BRAND_RX = re.compile(
     r"(?<![\w])mtv|(?<![\w])vh1|mezzo|bbc earth|fox life|(?<![\w])sony|(?<![\w])axn|(?<![\w])amc(?![\w])|"
     r"hallmark|paramount|comedy central|duck ?tv|food network|da vinci|nasa tv|outdoor channel|extreme sports|"
     r"дискавери|нэшнл джиографик|анимал плэнет|хистори", re.I)
-TIMESHIFT_RX = re.compile(r"\+\s?\d{1,2}(?!\d)|(?<![\w])(?:msk|мск|utc|gmt)\s?[+\-−]\s?\d|[−-]\s?\d{1,2}\s?ч(?![\w])", re.I)
+# Копия со сдвигом — только если в названии есть цифра сдвига: «Россия +1», «Россия -3», «МСК+2».
+# «ТВ-3», «Россия-1», «Россия - 1» — это названия, а «Урал» и «Калининград» — региональные каналы.
+TIMESHIFT_RX = re.compile(r"\+\s?(?:1[0-2]|[0-9])(?!\d)|(?<![\w])[−–-](?:1[0-2]|[1-9])(?![\w])|(?<![\w])(?:msk|мск|utc|gmt)\s?[+\-−]\s?\d|[−-]\s?\d{1,2}\s?ч(?![\w])", re.I)
 ZONE_RX = re.compile(r"дальний восток|(?<![\w])дв(?![\w])|сибирь|(?<![\w])урал(?![\w])|зауралье|владивосток|"
                      r"хабаровск|якутск|камчатк|магадан|сахалин|иркутск|новосибирск|омск|красноярск|екатеринбург|"
                      r"челябинск|калининград|(?<![\w])siberia|(?<![\w])ural|far east|vladivostok", re.I)
@@ -1257,8 +1262,8 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
                 continue
             k = norm_key(name)
             ce = canon_map.get(k) or (canon_map.get(norm_key(e["tvg_name"])) if e["tvg_name"] else None)
-            if TIMESHIFT_RX.search(name) or (ZONE_RX.search(name) and canon_map.get(norm_key(ZONE_RX.sub(" ", name)))):
-                stats["timeshift"] += 1  # только московское время
+            if TIMESHIFT_RX.search(name):
+                stats["timeshift"] += 1  # копии со сдвигом времени
                 continue
             need_lang = False
             if ru_filter:
@@ -1629,7 +1634,7 @@ def status_text(cfg, state):
                   "Дублей ссылок убрано: %d" % ok.get("dups", 0)]
         f = ok.get("filters") or {}
         if f:
-            lines.append("Отсеяно: без русской озвучки %d, другие часовые пояса %d, взрослое %d, по правилам %d; "
+            lines.append("Отсеяно: без русской озвучки %d, сдвиг времени %d, взрослое %d, по правилам %d; "
                          "склеено дублей каналов %d; сверх лимита %d" % (
                              f.get("foreign", 0), f.get("timeshift", 0), f.get("adult", 0), f.get("excluded", 0),
                              f.get("merged", 0), f.get("trimmed", 0) + f.get("limited", 0)))
@@ -1654,7 +1659,11 @@ def status_text(cfg, state):
                                           ("каналов %d, передач %d" % (s_["channels"], s_["programmes"]))
                                           if s_["ok"] else s_["err"]))
         cats = Counter(c["group"] for c in state.get("channels", {}).values())
-        lines += ["", "## Категории"] + ["%s — %d" % (g, cats[g]) for g in sorted(
+        lines += ["", "## Категории"]
+        if cfg.b("mom_category"):
+            saved = restore_state_channels(state.get("channels", {}), load_canon()[0])
+            lines.append("%s — %d" % (cfg.s("mom_category_name"), len(mom_channels(cfg, saved))))
+        lines += ["%s — %d" % (g, cats[g]) for g in sorted(
             cats, key=lambda x: GROUP_ORDER.index(x) if x in GROUP_ORDER else 99)]
     return "\n".join(lines) + "\n"
 
@@ -1847,6 +1856,8 @@ def cmd_update(cfg, args):
     summary = make_summary("update", t0)
     canon, cmap = load_canon()
     rules = load_rules()
+    ui.started = t0
+    write_progress("Начинаю обновление")
     ui.banner("Telemix %s — обновление" % VERSION)
     try:
         ui.stage(1, "Источники плейлистов")
@@ -1873,7 +1884,7 @@ def cmd_update(cfg, args):
         w1 = cfg.i("wave1_candidates")
         n_urls = len({c["url"] for ch in chans.values() for c in ch["cands"]})
         ui.item("Подходящих каналов: %d, ссылок: %d" % (len(chans), n_urls), "info")
-        ui.item("Отсеяно: без русской озвучки %d, другие часовые пояса %d, взрослое %d, по правилам %d; "
+        ui.item("Отсеяно: без русской озвучки %d, сдвиг времени %d, взрослое %d, по правилам %d; "
                 "склеено дублей каналов %d%s" % (stats["foreign"], stats["timeshift"], stats["adult"],
                                                  stats["excluded"], stats["merged"],
                                                  ("; сверх лимита %d" % stats["trimmed"]) if stats["trimmed"] else ""),
@@ -2002,11 +2013,12 @@ def follow_update():
             for _ in range(10):
                 try:
                     with open(PROGRESS_FILE, encoding="utf-8") as f:
-                        text = f.read().strip() or "Идёт обновление"
-                except OSError:
-                    text = "Идёт обновление"
+                        head, _, text = f.read().partition("\n")
+                    started, text = int(head), text.strip() or "Идёт обновление"
+                except (OSError, ValueError):
+                    started, text = None, "Идёт обновление"
                 if ui.tty:
-                    spin_line(ui, i, text, time.time() - t0)
+                    spin_line(ui, i, text, time.time() - (started or t0))
                     sys.stdout.flush()
                 elif text != last:
                     print(text, flush=True)
@@ -2037,7 +2049,7 @@ def apply_timers(cfg):
     atomic_write("/etc/systemd/system/telemix-update.service", (
         "[Unit]\nDescription=Telemix: ежедневное обновление\nAfter=network-online.target\n"
         "Wants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/telemix update\n"
-        "Nice=10\nTimeoutStartSec=3h\n"))
+        "Nice=10\nTimeoutStartSec=8h\n"))
     atomic_write("/etc/systemd/system/telemix-update.timer", (
         "[Unit]\nDescription=Telemix: обновление каждый день в %02d:%02d\n\n[Timer]\n"
         "OnCalendar=*-*-* %02d:%02d:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n") % (hh, mm, hh, mm))
@@ -2104,6 +2116,16 @@ def hidden_command(argv):
         print(cfg.s(argv[1]) if argv[1] in DEFAULTS else "")
     elif cmd == "_set" and len(argv) == 3 and argv[1] in DEFAULTS:
         set_conf_key(argv[1], argv[2])
+    elif cmd == "_migrate":
+        # прежние значения по умолчанию в вашем telemix.conf -> новые; изменённые вручную не трогаем
+        for key, old in (("max_run_minutes", "120"), ("max_channels", "1000"), ("max_check_channels", "1800")):
+            if cfg.s(key) == old:
+                set_conf_key(key, DEFAULTS[key])
+                print("%s: %s -> %s" % (key, old, DEFAULTS[key]))
+    elif cmd == "_last":
+        ok = load_json(STATE_FILE, {}).get("last_ok")
+        if ok:
+            print("%s, каналов %d, заняло %s" % (ok["ts"][:16], ok["channels"], human_dur(ok.get("duration", 0))))
     elif cmd == "_apply-timers":
         print(apply_timers(cfg))
     else:

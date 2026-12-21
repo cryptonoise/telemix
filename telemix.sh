@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.5"
+VERSION="0.6"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -682,6 +682,7 @@ do_setup() {
   stage "Загрузка Telemix"
   fetch_code; merge_config; write_wrapper
   tx _set domain "$DOMAIN"; tx _set update_time "$UPD_TIME"; tx _set scheme http; tx _set mom_category "$MOM"
+  tx _migrate >/dev/null
   ok "Настройки записаны: $CONF_DIR/telemix.conf"
 
   stage "Nginx"
@@ -741,6 +742,7 @@ apply_upgrade() {   # выполняется уже новой версией с
   detect_system; ensure_packages
   merge_config "$INSTALL_DIR/.old-defaults.md5"
   rm -f "$INSTALL_DIR/.old-defaults.md5"
+  if [ -n "$(tx _migrate)" ]; then ok "Лимиты подняты: до 5000 каналов в плейлисте"; fi
   write_wrapper
   local mode=http
   [ "$(cfg_get scheme)" = https ] && [ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ] && mode=https
@@ -750,12 +752,19 @@ apply_upgrade() {   # выполняется уже новой версией с
   write_marker
   ROLLBACK_ARMED=0
   if ! playlist_ready; then build_playlist; fi
-  printf '\n%s' "$C_G"; line 58; printf '\n  Telemix обновлён до версии %s. Настройки и данные сохранены.\n' "$VERSION"; line 58; printf '%s\n\n' "$C_N"
+  printf '\n%s' "$C_G"; line 58; printf '\n  Telemix обновлён до версии %s. Настройки и данные сохранены.\n' "$VERSION"; line 58; printf '%s\n' "$C_N"
+  info "Чтобы применить новые правила отбора к плейлисту: пункт «Обновить плейлист» или telemix update"
+}
+
+# ---------------------------- обновление плейлиста из меню -------------------
+update_playlist() {  # то же, что telemix update: этапы, анимацию и время показывает сам telemix
+  [ -x "$BIN" ] || { warn "Команда telemix не найдена — выберите «Обновить программу»"; return 0; }
+  "$BIN" update </dev/null || warn "Обновление не удалось. Подробности: telemix status"
 }
 
 # ---------------------------- меню повторного запуска ------------------------
 show_menu() {
-  local remote newest="$VERSION" upd=0 choice
+  local remote newest="$VERSION" upd=0 choice last
   remote="$(remote_version)"
   [ -n "$remote" ] && ver_gt "$remote" "$newest" && newest="$remote"
   if [ "$INST_VERSION" = "неизвестна" ]; then upd=1
@@ -766,24 +775,28 @@ show_menu() {
     printf '\n  Установлено:  %s%s%s' "$C_B" "$INST_VERSION" "$C_N"
     [ -n "$INST_AT" ] && printf '  (с %s)' "$INST_AT"
     printf '\n  Домен:        %s (%s)\n' "${INST_DOMAIN:-—}" "${INST_SCHEME:-http}"
+    last="$(tx _last 2>/dev/null || true)"
+    [ -z "$last" ] || printf '  Плейлист:     %s\n' "$last"
     if [ "$INST_VERSION" != "неизвестна" ] && ver_gt "$INST_VERSION" "$newest"; then
       warn "Установленная версия новее этого скрипта — обновление не предлагается."; upd=0
     fi
     if [ "$upd" = 1 ]; then printf '  Доступна:     %s%s%s  ← можно обновить\n' "$C_G" "$newest" "$C_N"
     else printf '  Версия:       последняя\n'; fi
     printf '\n'
-    if [ "$upd" = 1 ]; then printf '   %s1%s  Обновить до версии %s\n' "$C_B" "$C_N" "$newest"
-    else printf '   %s1%s  Обновить (скачать код заново)\n' "$C_B" "$C_N"; fi
-    printf '   %s2%s  Изменить настройки (домен, время обновления, «Для мамы», HTTPS)\n' "$C_B" "$C_N"
-    printf '   %s3%s  Служебные команды\n' "$C_B" "$C_N"
-    printf '   %s4%s  Откатиться — удалить всё, что создал установщик\n' "$C_B" "$C_N"
+    if [ "$upd" = 1 ]; then printf '   %s1%s  Обновить программу до версии %s\n' "$C_B" "$C_N" "$newest"
+    else printf '   %s1%s  Обновить программу (скачать код заново)\n' "$C_B" "$C_N"; fi
+    printf '   %s2%s  Обновить плейлист (то же, что telemix update)\n' "$C_B" "$C_N"
+    printf '   %s3%s  Изменить настройки (домен, время обновления, «Для мамы», HTTPS)\n' "$C_B" "$C_N"
+    printf '   %s4%s  Служебные команды\n' "$C_B" "$C_N"
+    printf '   %s5%s  Откатиться — удалить всё, что создал установщик\n' "$C_B" "$C_N"
     printf '   %s0%s  Выход\n\n' "$C_B" "$C_N"
     choice="$(ask "Ваш выбор" "0")"
     case "$choice" in
       1) do_upgrade; return ;;
-      2) do_setup; return ;;
-      3) show_commands; printf '\n'; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
-      4) do_uninstall; return ;;
+      2) update_playlist; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
+      3) do_setup; return ;;
+      4) show_commands; printf '\n'; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
+      5) do_uninstall; return ;;
       0|"") printf '\n'; return ;;
       *) warn "Нет такого пункта: $choice" ;;
     esac
