@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-iptv.py — автономный IPTV-агрегатор российских каналов.
+telemix.py — Telemix: сам собирает плейлист RU-каналов с программой передач.
 
 Что делает:
-  1. скачивает плейлисты из источников (config/sources.txt);
+  1. скачивает плейлисты из источников (config/sources.txt и агрегатор m3u.su);
   2. группирует потоки по каналам, убирает дубли, раскладывает по категориям;
-  3. проверяет каждый поток (HLS-манифест -> сегмент -> реальные видеоданные);
+  3. проверяет каждый поток (манифест -> сегмент -> реальные видеоданные);
   4. собирает программу передач (EPG) из нескольких XMLTV-источников;
-  5. безопасно публикует результат (проверка, атомарная замена, откат).
+  5. безопасно публикует результат (проверка, атомарная замена).
 
-Только стандартная библиотека Python 3.8+. Команды: iptv --help
+Команды для людей: telemix update | status | time
+Только стандартная библиотека Python 3.8+.
 """
 
-VERSION = "0.3"
+VERSION = "0.4"
 
 import argparse
 import configparser
@@ -34,6 +35,9 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+import zlib
+from datetime import datetime, timedelta
+from html import unescape as html_unescape
 from xml.sax.saxutils import escape as xml_escape
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -44,7 +48,7 @@ from urllib.request import HTTPSHandler, Request, build_opener, urlopen
 # ----------------------------------------------------------------------------
 # Пути
 # ----------------------------------------------------------------------------
-HOME = os.environ.get("IPTV_HOME", "/opt/iptv")
+HOME = os.environ.get("TELEMIX_HOME", "/opt/telemix")
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 CONF_DIR = os.path.join(HOME, "config")
 DEFAULT_CONF_DIR = os.path.join(REPO_DIR, "config")
@@ -54,35 +58,39 @@ VERSIONS_DIR = os.path.join(DATA_DIR, "versions")
 REPORTS_DIR = os.path.join(DATA_DIR, "reports")
 STATE_FILE = os.path.join(DATA_DIR, "state.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "history.jsonl")
-LOCK_FILE = os.path.join(DATA_DIR, "iptv.lock")
-LOG_FILE = os.path.join(LOG_DIR, "iptv.log")
+LOCK_FILE = os.path.join(DATA_DIR, "telemix.lock")
+LOG_FILE = os.path.join(LOG_DIR, "telemix.log")
 
 PL_MAIN = "playlist.m3u"
 PL_FULL = "playlist_full.m3u"
 EPG_FILE = "epg.xml.gz"
 
-log = logging.getLogger("iptv")
+log = logging.getLogger("telemix")
 
 # ----------------------------------------------------------------------------
-# Настройки по умолчанию (переопределяются в config/iptv.conf)
+# Настройки по умолчанию (переопределяются в config/telemix.conf)
 # ----------------------------------------------------------------------------
 DEFAULTS = {
     "domain": "",
     "scheme": "http",
-    "update_hours": "24",
-    "recheck_hours": "4",
-    "publish_dir": "/var/www/iptv",
-    "workers": "30",
+    "update_time": "03:00",
+    "publish_dir": "/var/www/telemix",
+    "workers": "40",
     "per_host_limit": "4",
     "timeout": "8",
     "check_budget": "14",
-    "max_run_minutes": "90",
+    "max_run_minutes": "120",
     "sample_bytes": "393216",
-    "recheck_sample_bytes": "65536",
     "min_bytes": "16384",
     "min_speed_kbps": "400",
-    "max_streams_per_channel": "5",
+    "max_streams_per_channel": "3",
     "max_candidates_per_channel": "12",
+    "wave1_candidates": "5",
+    "max_channels": "1000",
+    "max_check_channels": "1800",
+    "ru_filter": "yes",
+    "mom_category": "yes",
+    "mom_category_name": "!Для мамы ❤",
     "min_channels_ratio": "0.7",
     "min_channels_abs": "10",
     "keep_versions": "10",
@@ -92,14 +100,18 @@ DEFAULTS = {
     "epg_enabled": "yes",
     "epg_days": "7",
     "epg_max_mb": "400",
+    "m3usu_min_online": "50",
+    "m3usu_max_channels": "1200",
+    "m3usu_skip": r"веб-?камер|webcam|камер|zarub|со всего мира|азербайджан|казахстан|узбекистан|молдов|украин|"
+                  r"литв|латв|эстон|груз|армен|белорус|мультик|я\.музык|сборники|\bvod\b",
 }
 
 
 class Cfg:
-    """Обёртка над config/iptv.conf с значениями по умолчанию."""
+    """Обёртка над config/telemix.conf с значениями по умолчанию."""
 
     def __init__(self):
-        self.path = conf_path("iptv.conf")
+        self.path = conf_path("telemix.conf")
         self.p = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#",))
         try:
             self.p.read(self.path, encoding="utf-8")
@@ -107,7 +119,7 @@ class Cfg:
             print("Ошибка в %s: %s" % (self.path, e), file=sys.stderr)
 
     def s(self, k):
-        return self.p.get("iptv", k, fallback=DEFAULTS[k]).strip()
+        return self.p.get("telemix", k, fallback=DEFAULTS[k]).strip()
 
     def i(self, k):
         try:
@@ -126,7 +138,7 @@ class Cfg:
 
     @property
     def pub(self):
-        return os.environ.get("IPTV_WWW") or self.s("publish_dir")
+        return os.environ.get("TELEMIX_WWW") or self.s("publish_dir")
 
     @property
     def base_url(self):
@@ -141,15 +153,15 @@ def conf_path(name):
 
 
 def set_conf_key(key, value):
-    """Меняет/добавляет ключ в config/iptv.conf, сохраняя комментарии."""
-    path = os.path.join(CONF_DIR, "iptv.conf")
+    """Меняет/добавляет ключ в config/telemix.conf, сохраняя комментарии."""
+    path = os.path.join(CONF_DIR, "telemix.conf")
     os.makedirs(CONF_DIR, exist_ok=True)
     if not os.path.exists(path):
-        src = os.path.join(DEFAULT_CONF_DIR, "iptv.conf")
+        src = os.path.join(DEFAULT_CONF_DIR, "telemix.conf")
         if os.path.exists(src):
             shutil.copy(src, path)
         else:
-            open(path, "w").write("[iptv]\n")
+            open(path, "w").write("[telemix]\n")
     lines = open(path, encoding="utf-8").read().split("\n")
     rx = re.compile(r"^\s*%s\s*=" % re.escape(key))
     done = False
@@ -159,9 +171,9 @@ def set_conf_key(key, value):
             done = True
             break
     if not done:
-        idx = next((n for n, l in enumerate(lines) if l.strip() == "[iptv]"), None)
+        idx = next((n for n, l in enumerate(lines) if l.strip() == "[telemix]"), None)
         if idx is None:
-            lines.insert(0, "[iptv]")
+            lines.insert(0, "[telemix]")
             idx = 0
         lines.insert(idx + 1, "%s = %s" % (key, value))
     atomic_write(path, "\n".join(lines))
@@ -170,11 +182,12 @@ def set_conf_key(key, value):
 # ----------------------------------------------------------------------------
 # Утилиты
 # ----------------------------------------------------------------------------
-def setup_logging(verbose=True):
+def setup_logging(console=True):
+    """Файл логов — всегда; в консоль построчно — только когда нет терминала (systemd/cron)."""
     log.setLevel(logging.INFO)
     log.handlers = []
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
-    if verbose:
+    if console and not sys.stdout.isatty():
         h = logging.StreamHandler(sys.stdout)
         h.setFormatter(fmt)
         log.addHandler(h)
@@ -185,6 +198,85 @@ def setup_logging(verbose=True):
         log.addHandler(fh)
     except OSError:
         pass
+
+
+class UI:
+    """Оформление вывода: этапы с цветными разделителями, пункты, брайль-анимация."""
+    FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    NUMS = "①②③④⑤⑥⑦⑧⑨"
+
+    def __init__(self):
+        self.tty = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+        on = self.tty
+        self.H, self.G, self.Y, self.R, self.D, self.B, self.N = (
+            ("\033[1;36m", "\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[1m", "\033[0m") if on
+            else ("",) * 7)
+
+    def out(self, text=""):
+        if self.tty:
+            sys.stdout.write(text + "\n")
+            sys.stdout.flush()
+
+    def banner(self, title):
+        log.info("=== %s ===", title)
+        self.out("\n%s%s%s\n%s  %s%s\n%s%s%s" % (self.H, "━" * 58, self.N, self.H, title, self.N, self.H, "━" * 58,
+                                                 self.N))
+
+    def stage(self, n, title):
+        log.info("--- %d. %s", n, title)
+        self.out("\n%s%s %d. %s %s%s" % (self.H, "━━", n, title, "━" * max(4, 52 - len(title)), self.N))
+
+    def item(self, text, kind="ok"):
+        log.info("%s %s", {"ok": "+", "warn": "!", "err": "x", "info": "-"}[kind], text)
+        sym = {"ok": self.G + "✔", "warn": self.Y + "!", "err": self.R + "✘", "info": self.D + "•"}[kind]
+        self.out("  %s%s %s" % (sym, self.N, text))
+
+    def spin(self, text):
+        return Spin(self, text)
+
+
+class Spin:
+    def __init__(self, ui, text):
+        self.ui, self.text, self.final = ui, text, None
+        self._stop = threading.Event()
+        self._th = None
+
+    def set(self, text):
+        self.text = text
+
+    def done_text(self, text):
+        self.final = text
+
+    def _run(self):
+        i = 0
+        while not self._stop.is_set():
+            sys.stdout.write("\r\033[2K  %s%s%s %s" % (self.ui.H, UI.FRAMES[i % len(UI.FRAMES)], self.ui.N, self.text))
+            sys.stdout.flush()
+            i += 1
+            self._stop.wait(0.1)
+
+    def __enter__(self):
+        log.info("... %s", self.text)
+        if self.ui.tty:
+            sys.stdout.write("\033[?25l")
+            self._th = threading.Thread(target=self._run, daemon=True)
+            self._th.start()
+        return self
+
+    def __exit__(self, et, ev, tb):
+        self._stop.set()
+        if self._th:
+            self._th.join()
+            sys.stdout.write("\r\033[2K\033[?25h")
+            sys.stdout.flush()
+        if et is None:
+            self.ui.item(self.final or self.text, "ok")
+        else:
+            self.ui.item("%s — ошибка" % self.text, "err")
+        return False
+
+
+ui = UI()
 
 
 def now_str():
@@ -295,6 +387,8 @@ def parse_m3u(text):
                 "tvg_id": attrs.get("tvg-id", ""),
                 "logo": attrs.get("tvg-logo", ""),
                 "group": attrs.get("group-title", ""),
+                "lang": attrs.get("tvg-language", ""),
+                "country": attrs.get("tvg-country", ""),
             }
             opts = []
         elif line.startswith("#EXTGRP:"):
@@ -352,6 +446,22 @@ def norm_key(name):
     if not s:
         s = re.sub(r"[^a-zа-я0-9]+", "", name.lower().replace("ё", "е"))
     return s + ("+" + shift.group(1) if shift else "")
+
+
+LOOSE_STRIP = ("телеканал", "канал", "тв", "tv")
+
+
+def loose_key(k):
+    """Мягкий ключ: «первыйканал» == «первый». Остаток не короче 4 символов."""
+    changed = True
+    while changed:
+        changed = False
+        for t in LOOSE_STRIP:
+            if k.startswith(t) and len(k) > len(t) + 3:
+                k, changed = k[len(t):], True
+            if k.endswith(t) and len(k) > len(t) + 3:
+                k, changed = k[:-len(t)], True
+    return k
 
 
 def name_height_hint(name):
@@ -413,6 +523,7 @@ def load_canon():
             "group": cp.get(sec, "group", fallback="").strip(),
             "aliases": [a.strip() for a in cp.get(sec, "aliases", fallback="").split(",") if a.strip()],
             "priority": cp.get(sec, "priority", fallback="no").strip().lower() in ("yes", "true", "1"),
+            "mom": int((cp.get(sec, "mom", fallback="0") or "0").strip() or 0),
             "order": order,
         }
         canon.append(c)
@@ -450,50 +561,80 @@ def load_rules():
     return rules
 
 
-GROUP_ORDER = ["Федеральные", "Новости", "Кино", "Сериалы и мелодрамы", "Детективы", "Юмор", "Музыкальные",
-               "Познавательные", "Спортивные", "Детские", "Культура", "Региональные", "Телемагазины", "Радио",
-               "Разное"]
+GROUP_ORDER = [
+    "Федеральные", "Новости", "Кино", "Сериалы и мелодрамы", "Детективы", "Юмор", "Развлекательные", "Музыкальные",
+    "Познавательные", "Документальные", "Наука и техника", "Кулинария и дом", "Путешествия", "Охота и рыбалка",
+    "Авто и мото", "Бизнес и финансы", "Здоровье", "Спортивные", "Игры и киберспорт", "Детские", "Культура",
+    "Ретро и ностальгия", "Религия", "Региональные", "Международные", "Телемагазины", "Радио", "Разное",
+    "Эротика 18+"]
 
-# Порядок важен: первое совпадение выигрывает.
+REGIONS = (r"гтрк|регион|област|калининград|петербург|питер|тюмен|урал|сибир|казан|татарстан|башкор|чуваш|самар|"
+           r"саратов|воронеж|краснодар|кубан|ростов|нижегород|новосибирск|екатеринбург|челябинск|омск|красноярск|"
+           r"иркутск|хабаровск|владивосток|ярослав|тульск|рязан|курск|белгород|липецк|тамбов|пенз|оренбург|ульянов|"
+           r"волгоград|астрахан|дагестан|чечн|ингуш|осети|кавказ|крым|севастопол|сахалин|камчат|мурманск|"
+           r"архангельск|вологод|карели|псков|смолен|брянск|калуг|тверск|владимирск|костром|иванов|удмурт|мордов|"
+           r"пермь|пермск|курган|томск|кемеров|алтай|бурят|якут|ямал|ханты")
+
+# Порядок важен: первое совпадение выигрывает (по названию канала).
 HEURISTICS = [
     ("Радио", r"радио|(?<![\w])radio(?![\w])|(?<![\w])fm(?![\w])|европа плюс|europa plus|маяк"),
+    ("Эротика 18+", r"эрот|erotic|playboy|русская ночь|ночной клуб|(?<![\w])18\+|(?<![\w])ню(?![\w])|sexy|красные губки"),
     ("Телемагазины", r"магазин|shop|шоп|телемаг|ювелир"),
+    ("Религия", r"религ|православ|ортодокс|спас(?![\w])|мусульман|ислам|коран|христиан|церк|шалом|союз(?![\w])"),
     ("Детективы", r"детектив|crime|криминал|следств|расследован|шерлок|ментовск|(?<![\w])csi(?![\w])"),
     ("Детские", r"детск|(?<![\w])дети(?![\w])|мульт|kids|карусель|cartoon|nick|disney|baby|малыш|tiji|союзмульт|"
-                r"рики|гулли|тлум|няня|boomerang|аниме"),
+               r"рики|гулли|тлум|няня|boomerang|аниме|anime|бибигон"),
+    ("Игры и киберспорт", r"киберспорт|e-?sport|(?<![\w])game|gaming|игров|twitch|(?<![\w])dota|cs ?go"),
     ("Спортивные", r"матч|спорт|sport|футбол|хоккей|бокс|боец|(?<![\w])ufc(?![\w])|кхл|khl|рестл|wrestl|формул|"
-                   r"motor|баскет|теннис|гольф|extreme|экстрим"),
+                   r"баскет|теннис|гольф|extreme|экстрим|единоборств|олимп"),
     ("Новости", r"новост|news|(?<![\w])рбк(?![\w])|rbc|россия ?24|москва ?24|вести|euronews|евроньюс|раша тудей|"
-                r"(?<![\w])rt(?![\w])|дождь|царьград|известия|life"),
-    ("Музыкальные", r"музык|music|муз[ -]?тв|(?<![\w])mtv|vh1|ру ?тв|ru\.?tv|bridge|ретро|шансон|клип|(?<![\w])hit|"
-                    r"mezzo|stingray|(?<![\w])rap(?![\w])|дискотек|караоке"),
+                r"(?<![\w])rt(?![\w])|дождь|царьград|известия|lifenews|ictv|информац"),
+    ("Бизнес и финансы", r"бизнес|business|финанс|биржа|экономик|forbes|bloomberg|деньги|инвест|трейд|cnbc"),
+    ("Музыкальные", r"музык|music|муз[ -]?тв|(?<![\w])mtv|vh1|ру ?тв|ru\.?tv|bridge|шансон|клип|(?<![\w])hit(?![\w])|"
+                    r"хит(?![\w])|mezzo|stingray|(?<![\w])rap(?![\w])|дискотек|караоке|(?<![\w])pop(?![\w])|"
+                    r"(?<![\w])rock"),
     ("Юмор", r"юмор|комеди|comedy|камеди|смешн|(?<![\w])квн(?![\w])|stand ?up"),
+    ("Охота и рыбалка", r"охот|рыбалк|рыболов|fishing|hunting|(?<![\w])fish"),
+    ("Авто и мото", r"авто|(?<![\w])auto|motor|мото|драйв|(?<![\w])drive|top ?gear|гараж|тачк|(?<![\w])car(?![\w])"),
+    ("Путешествия", r"путешеств|travel|туризм|(?<![\w])trip|вокруг света|(?<![\w])tour(?![\w])|сафари"),
+    ("Наука и техника", r"наука|science|(?<![\w])sci(?![\w])|техно|(?<![\w])tech|nasa|космос|space|научн|изобретен|робот"),
+    ("Документальные", r"документал|documentary|(?<![\w])doc(?![\w])|history|истори|nat ?geo|national geographic|"
+                       r"animal|животн|природ|nature|(?<![\w])wild|дикий|viasat|bbc earth|discovery|ocean|океан|архив"),
+    ("Кулинария и дом", r"кухн|кулинар|food|рецепт|(?<![\w])cook|гурме|шеф-?повар|дача|усадьб|садов|интерьер|ремонт|"
+                        r"мой дом|garden|ресторан|вкусн|еда(?![\w])"),
+    ("Здоровье", r"здоров|health|медицин|doctor|(?<![\w])врач|красот|beauty|фитнес|fitness|йога|yoga|диет|wellness|"
+                 r"relax|релакс|психолог"),
     ("Сериалы и мелодрамы", r"сериал|мелодрам|сваты|romance|любов|дорам|drama|мыльн|телероман"),
     ("Кино", r"кино|movie|film|фильм|cinema|hollywood|tv ?1000|(?<![\w])amc(?![\w])|мосфильм|bollywood|индийск|"
-             r"иллюзион"),
+             r"иллюзион|комедий"),
+    ("Ретро и ностальгия", r"ретро|retro|ностальг|nostalg|советск|ссср|ussr|назад в|90-?х|80-?х|70-?х"),
     ("Культура", r"культур|россия к(?![\w])|театр|classic|классик|opera|опера|искусств|(?<![\w])arts?(?![\w])|балет|"
                  r"филармон|музей"),
-    ("Познавательные", r"познават|discovery|history|nat ?geo|national geographic|animal|наука|science|viasat|"
-                       r"документал|техно|кухн|food|travel|путешеств|охот|рыбалк|моя планета|bbc earth|ocean|"
-                       r"вокруг света|здоров|дача|усадьб|educat|образован|космос|nasa|(?<![\w])doc(?![\w])"),
-    ("Региональные", r"гтрк|регион|област|калининград|петербург|питер|тюмен|урал|сибир|казан|татарстан|башкор|чуваш|"
-                     r"самар|саратов|воронеж|краснодар|кубан|ростов|нижегород|новосибирск|екатеринбург|челябинск|"
-                     r"омск|красноярск|иркутск|хабаровск|владивосток|ярослав|тульск|рязан|курск|белгород|липецк|"
-                     r"тамбов|пенз|оренбург|ульянов|волгоград|астрахан|дагестан|чечн|ингуш|осети|кавказ|крым|"
-                     r"севастопол|сахалин|камчат|мурманск|архангельск|вологод|карели|псков|смолен|брянск|калуг|"
-                     r"тверск|владимирск|костром|иванов|удмурт|мордов|пермь|пермск|курган|томск|кемеров|алтай|"
-                     r"бурят|якут|ямал|ханты"),
+    ("Познавательные", r"познават|образован|educat|школ|универс|лекци|знани|урок|эрудит"),
+    ("Развлекательные", r"развлек|entertain|шоу|(?<![\w])show|реалити|reality|(?<![\w])fun(?![\w])|party|вечеринк|"
+                        r"lifestyle|игры разума"),
+    ("Региональные", REGIONS),
+    ("Международные", r"международ|international|белорус|беларус|belarus|казах|kazakh|узбек|uzbek|армен|armen|"
+                      r"азербайдж|azerb|груз|georgia|молдов|moldov|украин|ukrain|латв|литв|эстон|кыргыз|таджик|"
+                      r"туркмен|прибалт|baltic"),
 ]
 HEURISTICS = [(g, re.compile(rx, re.I)) for g, rx in HEURISTICS]
 
 # Соответствие group-title из источников нашим категориям.
 SRC_GROUP_MAP = [
-    (r"новост|news", "Новости"), (r"детск|kids|children|мульт", "Детские"), (r"музык|music", "Музыкальные"),
+    (r"новост|news|информац", "Новости"), (r"детск|kids|children", "Детские"), (r"музык|music|клип", "Музыкальные"),
     (r"спорт|sport", "Спортивные"), (r"кино|movie|film", "Кино"), (r"сериал|мелодрам", "Сериалы и мелодрамы"),
-    (r"детектив", "Детективы"), (r"юмор|comedy|развлек", "Юмор"), (r"радио|radio", "Радио"),
-    (r"познават|document|education|science|образоват", "Познавательные"), (r"культур|culture", "Культура"),
-    (r"регион|region|местн", "Региональные"), (r"федерал|общие|general|эфирн", "Федеральные"),
-    (r"магазин|shop", "Телемагазины"),
+    (r"детектив|crime", "Детективы"), (r"юмор|comedy", "Юмор"), (r"развлек|entertain|шоу|reality", "Развлекательные"),
+    (r"радио|radio", "Радио"), (r"познават|образоват|education", "Познавательные"),
+    (r"документ|document", "Документальные"), (r"наука|science|техник", "Наука и техника"),
+    (r"культур|culture", "Культура"), (r"регион|region|местн", "Региональные"),
+    (r"федерал|эфирн|общие|general|общероссий", "Федеральные"), (r"магазин|shop", "Телемагазины"),
+    (r"религ|relig", "Религия"), (r"кулинар|food|cook", "Кулинария и дом"), (r"путешеств|travel", "Путешествия"),
+    (r"охот|рыбал|hunt|fish", "Охота и рыбалка"), (r"авто|auto|motor", "Авто и мото"),
+    (r"бизнес|business|finance", "Бизнес и финансы"), (r"здоров|health", "Здоровье"),
+    (r"ретро|retro|ностальг", "Ретро и ностальгия"), (r"игр|game|киберспорт", "Игры и киберспорт"),
+    (r"международ|international|зарубеж|foreign", "Международные"),
+    (r"эрот|erotic|18\+|adult|взросл", "Эротика 18+"),
 ]
 SRC_GROUP_MAP = [(re.compile(rx, re.I), g) for rx, g in SRC_GROUP_MAP]
 
@@ -735,7 +876,7 @@ def check_stream(url, opts, cfg, sample, deadline_all, sems, sems_lock):
     return r
 
 
-def check_all(items, cfg, sample, label="проверка"):
+def check_all(items, cfg, sample, label="проверка", spin=None):
     """items: список (url, opts). Возвращает {url: результат}."""
     if not items:
         return {}
@@ -760,6 +901,8 @@ def check_all(items, cfg, sample, label="проверка"):
             if done % step == 0 or done == total:
                 ok = sum(1 for x in results.values() if x["ok"])
                 log.info("  %d/%d проверено, рабочих: %d", done, total, ok)
+                if spin:
+                    spin.set("%s: %d из %d, рабочих %d" % (label, done, total, ok))
     return results
 
 
@@ -800,32 +943,278 @@ def short_url(u):
     return "%s/%s" % (p.netloc, "/".join(tail[-2:])) if tail != [""] else p.netloc
 
 
-def fetch_sources(cfg, urls):
-    def one(u):
+M3USU = "https://m3u.su"
+
+
+def parse_m3usu_page(page):
+    """Из HTML главной страницы m3u.su достаёт карточки плейлистов: код, название, online %, 18+, ТВ-программа."""
+    marks, seen = [], set()
+    for m in re.finditer(r"""href=["'](?:https?://m3u\.su)?/([A-Za-z0-9_\-]+)/details["']""", page):
+        if m.group(1) not in seen:
+            seen.add(m.group(1))
+            marks.append((m.start(), m.group(1)))
+    res = {}
+    for i, (pos, code) in enumerate(marks):
+        end = min(marks[i + 1][0] if i + 1 < len(marks) else pos + 3000, pos + 3000)
+        chunk = page[pos:end]
+        text = re.sub(r"\s+", " ", html_unescape(re.sub(r"<[^>]+>", " ", chunk)))
+        hm = re.search(r"<h[1-6][^>]*>(.*?)</h[1-6]>", chunk, re.S | re.I)
+        name = html_unescape(re.sub(r"<[^>]+>", "", hm.group(1))).strip() if hm else code
+        online = re.search(r"(\d{1,3})\s*%", text)
+        cnt = re.search(r"(\d[\d ]*)\s*канал", text)
+        res[code] = {"name": name, "text": text, "online": int(online.group(1)) if online else None,
+                     "offline": bool(re.search(r"offline", text, re.I)) and not online,
+                     "adult": bool(re.search(r"18\s*\+", text)), "epg": "ТВ-программа" in text,
+                     "channels": int(cnt.group(1).replace(" ", "")) if cnt else None}
+    return res
+
+
+def crawl_m3usu(cfg, opts):
+    """Обходит страницы m3u.su, отбирает живые плейлисты. Возвращает (список ссылок, сводка)."""
+    items = {}
+    for n in range(1, 16):
+        url = M3USU + ("/" if n == 1 else "/page/%d" % n)
+        try:
+            page = http_get(url, 30, ua=cfg.s("user_agent")).decode("utf-8", "replace")
+        except Exception:
+            if n == 1:
+                raise
+            break
+        found = parse_m3usu_page(page)
+        new = [c for c in found if c not in items]
+        if not new:
+            break
+        items.update({c: found[c] for c in new})
+    if not items:
+        raise Fail("не удалось разобрать страницу m3u.su (изменилась вёрстка?)")
+    min_online = int(opts.get("min_online", cfg.i("m3usu_min_online")))
+    max_ch = int(opts.get("max_channels", cfg.i("m3usu_max_channels")))
+    try:
+        skip = re.compile(cfg.s("m3usu_skip"), re.I)
+    except re.error:
+        skip = None
+    picked, skipped = [], Counter()
+    for code, it in items.items():
+        low = (it["name"] + " " + it["text"]).lower()
+        if it["adult"]:
+            skipped["18+"] += 1
+        elif it["offline"] or (it["online"] is not None and it["online"] < min_online):
+            skipped["недоступны"] += 1
+        elif it["channels"] and it["channels"] > max_ch:
+            skipped["слишком большие"] += 1
+        elif skip and skip.search(low):
+            skipped["не RU / камеры / сборники"] += 1
+        else:
+            trusted = bool(re.search(r"росси|russia|русск|(?<![\w])рф(?![\w])|(?<![\w])ru(?![\w])", low))
+            picked.append({"url": "%s/%s" % (M3USU, code), "trusted": trusted})
+    return picked, {"total": len(items), "picked": len(picked), "skipped": dict(skipped)}
+
+
+def expand_sources(cfg, lines):
+    """Строки sources.txt -> список ссылок на плейлисты. Строка 'm3u.su' разворачивается в живые плейлисты агрегатора."""
+    urls, notes = [], []
+    for l in lines:
+        if re.match(r"^(?:https?://)?m3u\.su/?(?:\s|$)", l, re.I):
+            opts = dict(t.split("=", 1) for t in l.split()[1:] if "=" in t)
+            try:
+                got, info = crawl_m3usu(cfg, opts)
+                urls += got
+                notes.append("m3u.su: найдено %d плейлистов, взято %d" % (info["total"], info["picked"]))
+            except Exception as e:
+                notes.append("m3u.su: пропущен (%s)" % err_str(e))
+        else:
+            tok = l.split()
+            urls.append({"url": tok[0], "trusted": "trusted" in [t.lower() for t in tok[1:]]})
+    seen, out = set(), []
+    for u in urls:
+        if u["url"] not in seen:
+            seen.add(u["url"])
+            out.append(u)
+    return out, notes
+
+
+def fetch_sources(cfg, specs):
+    def one(spec):
+        u = spec["url"]
         try:
             data = http_get(u, 60, ua=cfg.s("user_agent"))
             if data[:2] == b"\x1f\x8b":
                 data = gzip.decompress(data)
             header, entries = parse_m3u(data.decode("utf-8", "replace"))
             if not entries:
-                return {"url": u, "ok": False, "err": "нет каналов (не M3U?)", "entries": [], "epg": []}
+                return {"url": u, "ok": False, "err": "нет каналов (не M3U?)", "entries": [], "epg": [], "trusted": False}
             epg = [x.strip() for k in ("url-tvg", "x-tvg-url") for x in header.get(k, "").split(",") if x.strip()]
-            return {"url": u, "ok": True, "err": "", "entries": entries, "epg": epg}
+            return {"url": u, "ok": True, "err": "", "entries": entries, "epg": epg, "trusted": spec["trusted"]}
         except Exception as e:
-            return {"url": u, "ok": False, "err": err_str(e), "entries": [], "epg": []}
+            return {"url": u, "ok": False, "err": err_str(e), "entries": [], "epg": [], "trusted": False}
 
     with ThreadPoolExecutor(max_workers=8) as ex:
-        res = list(ex.map(one, urls))
+        res = list(ex.map(one, specs))
     for r in res:
         log.info("источник %s: %s", short_url(r["url"]),
                  ("%d записей" % len(r["entries"])) if r["ok"] else "ОШИБКА " + r["err"])
     return res
 
 
-def build_channels(cfg, src_results, canon_map, rules, prev):
-    chans, seen, stats = {}, set(), {"dups": 0, "excluded": 0}
+# ----------------------------------------------------------------------------
+# Фильтры: только каналы с русской озвучкой, только московское время, без порно
+# ----------------------------------------------------------------------------
+FOREIGN_CYR = set("әғқңөұүһіїєґӣҳҷӯў")  # буквы казахского, украинского, таджикского и др.; в русском их нет
+_FW_LAT = ["tajik", "uzbek", "kazakh", "kyrgyz", "turkmen", "azerb", "armen", "georgia", "moldov", "ukrain",
+           "belarus", "latvia", "lithuan", "eston", "arab", "afric", "turk", "iran", "persian", "hindi", "india",
+           "china", "chinese", "korea", "japan", "spanish", "español", "latino", "france", "french", "german",
+           "deutsch", "italia", "portug", "polish", "polsk", "czech", "serb", "croat", "greek", "hebrew", "israel",
+           "vietnam", "thai", "indones", "malay", "filipin", "pakistan", "bangla", "nepal", "afghan", "kurd",
+           "albania", "bulgar", "romania", "hungar", "swed", "norw", "finn", "danish", "dutch", "belg", "swiss",
+           "austria", "brazil", "mexic", "argentin", "colomb", "american", "canad", "austral", "british",
+           "england", "mongol"]
+_FW_CYR = ["таджик", "узбек", "казах", "киргиз", "кыргыз", "туркмен", "азербайдж", "армян", "армени", "грузи",
+           "молдав", "молдов", "украин", "белорус", "беларус", "латв", "литов", "эстон", "араб", "африк", "турец",
+           "турци", "иран", "персид", "индий", "китай", "корей", "япон", "испан", "француз", "франци", "немец",
+           "герман", "итальян", "италия", "португал", "польск", "чешск", "сербск", "хорват", "греческ", "иврит",
+           "израил", "вьетнам", "тайск", "индонез", "малайз", "пакистан", "бангла", "непал", "афганск", "курдск",
+           "албан", "болгар", "румын", "венгер", "шведск", "норвеж", "финск", "датск", "голландск", "нидерланд",
+           "бельги", "швейцар", "австрий", "бразил", "мексик", "аргентин", "американск", "канадск", "австралий",
+           "британск", "английск", "монгол", "македон", "индия", "индии", "корея", "франц", "итал", "польш",
+           "чехи", "серби", "греци", "турц", "латино", "испани"]
+FOREIGN_RX = re.compile("|".join("(?<![\\w])" + w for w in _FW_LAT + _FW_CYR), re.I)   # для метаданных плейлиста
+# В названии канала по-русски проверяем только ближнее зарубежье: «Индийское кино» — обычный RU-канал с дубляжом.
+_NEAR = ["таджик", "узбек", "казах", "киргиз", "кыргыз", "туркмен", "азербайдж", "армян", "армени", "грузи", "молдав",
+         "молдов", "украин", "белорус", "беларус", "латв", "литов", "эстон"]
+FOREIGN_NAME_RX = re.compile("|".join("(?<![\\w])" + w for w in _FW_LAT + _NEAR), re.I)
+FOREIGN_CODES = {"ua", "kz", "tj", "uz", "kg", "az", "am", "ge", "md", "by", "lv", "lt", "ee", "tr", "de", "fr", "it",
+                 "es", "pl", "cz", "bg", "rs", "hr", "gr", "il", "cn", "kr", "jp", "in", "ir", "pk", "us", "uk", "gb",
+                 "ca", "au", "br", "mx", "ar", "tm", "mn", "af", "eg", "sa", "ae"}
+CODE_IN_NAME_RX = re.compile(r"[\(\[]\s*(%s)\s*[\)\]]" % "|".join(sorted(FOREIGN_CODES)), re.I)
+RU_EVID_RX = re.compile(r"(?<![\w])(?:rus|russia|russian|россия|российск\w*|русск\w*|рф|ru)(?![\w])", re.I)
+BRAND_RX = re.compile(
+    r"discovery|national geographic|nat ?geo|animal planet|(?<![\w])history|viasat|(?<![\w])tlc(?![\w])|"
+    r"travel ?channel|eurosport|euronews|disney|nickelodeon|nick jr|cartoon network|boomerang|baby ?tv|"
+    r"(?<![\w])mtv|(?<![\w])vh1|mezzo|bbc earth|fox life|(?<![\w])sony|(?<![\w])axn|(?<![\w])amc(?![\w])|"
+    r"hallmark|paramount|comedy central|duck ?tv|food network|da vinci|nasa tv|outdoor channel|extreme sports|"
+    r"дискавери|нэшнл джиографик|анимал плэнет|хистори", re.I)
+TIMESHIFT_RX = re.compile(r"\+\s?\d{1,2}(?!\d)|(?<![\w])(?:msk|мск|utc|gmt)\s?[+\-−]\s?\d|[−-]\s?\d{1,2}\s?ч(?![\w])", re.I)
+ZONE_RX = re.compile(r"дальний восток|(?<![\w])дв(?![\w])|сибирь|(?<![\w])урал(?![\w])|зауралье|владивосток|"
+                     r"хабаровск|якутск|камчатк|магадан|сахалин|иркутск|новосибирск|омск|красноярск|екатеринбург|"
+                     r"челябинск|калининград|(?<![\w])siberia|(?<![\w])ural|far east|vladivostok", re.I)
+ADULT_GROUP_RX = re.compile(r"xxx|adult|porn|порно|взросл|18\s*\+|эрот|erotic|🔞", re.I)
+SOFT_EROTIC_RX = re.compile(r"playboy|русская ночь|ночной клуб|эротик|erotic|(?<![\w])ню(?![\w])|красные губки", re.I)
+
+
+NAME_RU_RX = re.compile(r"[\(\[]\s*(?:rus|russia|russian|ru|россия|рф|русский)\s*[\)\]]|(?<![\w])(?:russia|russian)(?![\w])", re.I)
+
+
+def ru_verdict(e, trusted, canon_hit):
+    """Есть ли у канала русская озвучка? 'ok' — да, 'maybe' — похоже на мировой бренд (надо проверить дорожку), 'no' — нет."""
+    name = e["name"]
+    if canon_hit:
+        return "ok"
+    if any(c in FOREIGN_CYR for c in name.lower()):
+        return "no"
+    tid = e.get("tvg_id", "")
+    m = re.search(r"\.([a-z]{2})(?:@|$)", tid)
+    if m and m.group(1) in FOREIGN_CODES:
+        return "no"
+    meta = " ".join([e.get("group", ""), e.get("lang", ""), e.get("country", "")])
+    codes = {t.lower() for t in re.split(r"[;,|\s]+", e.get("country", "")) if t}
+    if codes and "ru" not in codes and codes & FOREIGN_CODES:
+        return "no"
+    if FOREIGN_RX.search(meta) or FOREIGN_NAME_RX.search(name) or CODE_IN_NAME_RX.search(name):
+        return "no"
+    if RU_EVID_RX.search(meta) or re.search(r"\.ru(?:@|$)", tid) or NAME_RU_RX.search(name):
+        return "ok"
+    if re.search(r"[а-яё]", name, re.I):
+        return "ok"
+    if trusted:
+        return "ok"
+    if BRAND_RX.search(name):
+        return "maybe"
+    return "no"
+
+
+def probe_audio_langs(url, opts, cfg):
+    h = hdrs_from_opts(opts, cfg)
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream_tags=language", "-of",
+           "csv=p=0", "-user_agent", h["User-Agent"], "-rw_timeout", "8000000"]
+    if "Referer" in h:
+        cmd += ["-referer", h["Referer"]]
+    cmd.append(url)
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=16).stdout
+        return [x.strip().lower() for x in out.split() if x.strip()]
+    except Exception:
+        return []
+
+
+def verify_languages(cfg, chans, results):
+    """Мировые бренды из «смешанных» источников берём только если в потоке есть русская звуковая дорожка."""
+    todo = [c for ch in chans.values() for c in ch["cands"] if c.get("need_lang") and results.get(c["url"], {}).get("ok")]
+    if not todo:
+        return 0
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        langs = list(ex.map(lambda c: probe_audio_langs(c["url"], c["opts"], cfg), todo))
+    bad = 0
+    for c, l in zip(todo, langs):
+        if not any(x in ("rus", "ru", "russian") for x in l):
+            results[c["url"]]["ok"], results[c["url"]]["err"] = False, "нет русской озвучки"
+            bad += 1
+    return bad
+
+
+def merge_loose(chans):
+    """Склеивает дубли вроде «Дождь» и «ТВ Дождь» (после снятия слов «канал»/«тв»)."""
+    groups = defaultdict(list)
+    for k in chans:
+        lk = loose_key(k)
+        if len(lk) >= 4:
+            groups[lk].append(k)
+    merged = 0
+    for keys in groups.values():
+        if len(keys) < 2:
+            continue
+        keys.sort(key=lambda k: (chans[k]["canon"] is None, -len(chans[k]["cands"])))
+        main = chans[keys[0]]
+        for k in keys[1:]:
+            ch = chans[k]
+            if ch["canon"] and main["canon"] and ch["canon"] is not main["canon"]:
+                continue
+            have = set(c["url"] for c in main["cands"])
+            main["cands"] += [c for c in ch["cands"] if c["url"] not in have]
+            main["names"].update(ch["names"])
+            main["src_groups"] |= ch["src_groups"]
+            main["src_tvg"] |= ch["src_tvg"]
+            main["logo"] = main["logo"] or ch["logo"]
+            del chans[k]
+            merged += 1
+    return merged
+
+
+def trim_channels(cfg, chans):
+    """Если каналов слишком много — оставляем самые важные и надёжные (до max_check_channels)."""
+    limit = cfg.i("max_check_channels")
+    if len(chans) <= limit:
+        return 0
+
+    def rank(ch):
+        c = ch["canon"]
+        return (0 if c and c["priority"] else 1 if c else 2, -sum(1 for x in ch["cands"] if x.get("trusted")),
+                -len(set(x["src"] for x in ch["cands"])), ch["key"])
+
+    keep = sorted(chans.values(), key=rank)[:limit]
+    dropped = len(chans) - len(keep)
+    keys = set(c["key"] for c in keep)
+    for k in [k for k in chans if k not in keys]:
+        del chans[k]
+    return dropped
+
+
+def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
+    chans, seen = {}, set()
+    stats = Counter()
     per_src = [{"entries": 0, "unique": 0} for _ in src_results]
+    ru_filter = cfg.b("ru_filter")
     for si, sr in enumerate(src_results):
+        trusted = bool(sr.get("trusted"))
         for e in sr["entries"]:
             per_src[si]["entries"] += 1
             name = e["name"].strip()
@@ -838,12 +1227,25 @@ def build_channels(cfg, src_results, canon_map, rules, prev):
                 if rx.search(name):
                     name = new
                     break
+            if ADULT_GROUP_RX.search(e["group"]) and not SOFT_EROTIC_RX.search(name):
+                stats["adult"] += 1      # в «взрослых» группах оставляем только мягкую эротику
+                continue
+            k = norm_key(name)
+            ce = canon_map.get(k) or (canon_map.get(norm_key(e["tvg_name"])) if e["tvg_name"] else None)
+            if TIMESHIFT_RX.search(name) or (ZONE_RX.search(name) and canon_map.get(norm_key(ZONE_RX.sub(" ", name)))):
+                stats["timeshift"] += 1  # только московское время
+                continue
+            need_lang = False
+            if ru_filter:
+                v = ru_verdict(e, trusted, ce is not None)
+                if v == "no" or (v == "maybe" and not can_probe):
+                    stats["foreign"] += 1
+                    continue
+                need_lang = v == "maybe"
             if e["url"] in seen:
                 stats["dups"] += 1
                 continue
             seen.add(e["url"])
-            k = norm_key(name)
-            ce = canon_map.get(k) or (canon_map.get(norm_key(e["tvg_name"])) if e["tvg_name"] else None)
             key = ce["key"] if ce else k
             ch = chans.get(key)
             if ch is None:
@@ -855,20 +1257,33 @@ def build_channels(cfg, src_results, canon_map, rules, prev):
             ch["logo"] = ch["logo"] or e["logo"]
             if e["tvg_id"]:
                 ch["src_tvg"].add(e["tvg_id"])
-            ch["cands"].append({"url": e["url"], "opts": e["opts"], "src": si, "hint": name_height_hint(name)})
+            ch["cands"].append({"url": e["url"], "opts": e["opts"], "src": si, "hint": name_height_hint(name),
+                                "trusted": trusted, "need_lang": need_lang})
             per_src[si]["unique"] += 1
+    stats["merged"] = merge_loose(chans)
     cap = cfg.i("max_candidates_per_channel")
     for key, ch in chans.items():
+        # сначала надёжные источники, потом HD, потом порядок источников (sort устойчивый)
+        ch["cands"].sort(key=lambda c: (0 if c["trusted"] else 1, -c["hint"], c["src"]))
         ch["cands"] = ch["cands"][:cap]
         have = set(c["url"] for c in ch["cands"])
         old = prev.get("channels", {}).get(key)
-        if old:  # прошлые рабочие потоки сохраняем, даже если источник их временно потерял
-            for s in old.get("streams", []) + old.get("retry", []):
-                if s["url"] not in have:
-                    ch["cands"].append({"url": s["url"], "opts": s.get("opts", []), "src": s.get("src", -1),
-                                        "hint": 0})
-                    have.add(s["url"])
+        if old:  # прошлые рабочие потоки проверяем первыми, даже если источник их временно потерял
+            prior = [{"url": s["url"], "opts": s.get("opts", []), "src": s.get("src", -1), "hint": s.get("hint", 0),
+                      "trusted": True, "need_lang": False}
+                     for s in old.get("streams", []) + old.get("retry", []) if s["url"] not in have]
+            ch["cands"] = prior + ch["cands"]
+    stats["trimmed"] = trim_channels(cfg, chans)
     return chans, stats, per_src
+
+
+def quality_tier(h):
+    return 3 if h >= 1000 else 2 if h >= 700 else 1 if h >= 400 else 0
+
+
+def sort_streams(streams):
+    """HD всегда выше SD; внутри одного качества — по общей оценке (скорость, задержка)."""
+    streams.sort(key=lambda s: (quality_tier(s.get("h") or s.get("hint") or 0), s["score"]), reverse=True)
 
 
 def finalize_channels(cfg, chans, results, rules, prev_urls):
@@ -889,7 +1304,7 @@ def finalize_channels(cfg, chans, results, rules, prev_urls):
                 retry.append({"url": c["url"], "opts": c["opts"], "src": c["src"]})  # недавно работал — перепроверим
         if not good:
             continue
-        good.sort(key=lambda s: s["score"], reverse=True)
+        sort_streams(good)
         name = ch["canon"]["name"] if ch["canon"] else ch["names"].most_common(1)[0][0]
         out[key] = {"key": key, "name": name, "streams": good[:n_max], "retry": retry[:5], "logo": ch["logo"],
                     "src_tvg": sorted(ch["src_tvg"]), "src_groups": sorted(ch["src_groups"]),
@@ -898,6 +1313,25 @@ def finalize_channels(cfg, chans, results, rules, prev_urls):
                         [norm_key(n) for n in ch["names"]])),
                     "tvg_id": "", "group": ""}
     return out
+
+
+def limit_channels(cfg, chans):
+    """Итоговый размер плейлиста: канонические важные выше, потом по качеству лучшего потока."""
+    limit = cfg.i("max_channels")
+    if len(chans) <= limit:
+        return 0
+
+    def rank(ch):
+        c = ch.get("canon")
+        best = ch["streams"][0]
+        return (0 if c and c["priority"] else 1 if c else 2, -quality_tier(best.get("h") or best.get("hint") or 0),
+                -best["score"], ch["key"])
+
+    keep = set(c["key"] for c in sorted(chans.values(), key=rank)[:limit])
+    n = len(chans) - len(keep)
+    for k in [k for k in chans if k not in keep]:
+        del chans[k]
+    return n
 
 
 def apply_ffprobe(cfg, chans):
@@ -916,7 +1350,7 @@ def apply_ffprobe(cfg, chans):
             s["res"], s["h"] = "%dx%d" % wh, wh[1]
             s["score"] = stream_score(s, 0, s["url"])
     for ch in chans.values():
-        ch["streams"].sort(key=lambda s: s["score"], reverse=True)
+        sort_streams(ch["streams"])
 
 
 # ----------------------------------------------------------------------------
@@ -941,13 +1375,13 @@ def download_epg(url, cfg, dest):
 def build_epg(cfg, chans, extra_urls, out_path):
     """Склеивает EPG из нескольких XMLTV-источников для найденных каналов."""
     urls = read_list_file("epg_sources.txt")
-    for u in extra_urls:
+    for u in extra_urls[:8]:  # ссылки url-tvg из самих плейлистов — не больше 8
         if u not in urls:
             urls.append(u)
     stats = {"sources": [], "channels": 0, "programmes": 0}
     if not urls:
         return None, stats
-    by_name, by_id = defaultdict(list), defaultdict(list)
+    by_name, by_id, by_loose = defaultdict(list), defaultdict(list), defaultdict(list)
     used_ids = set()
     for key, ch in chans.items():
         base = translit(key)
@@ -958,6 +1392,7 @@ def build_epg(cfg, chans, extra_urls, out_path):
         ch["eid"] = eid
         for mk in ch["match_keys"]:
             by_name[mk].append(key)
+            by_loose[loose_key(mk)].append(key)
         for t in ch["src_tvg"]:
             by_id[t].append(key)
     got = {}  # ключ канала -> индекс источника, давшего программу
@@ -990,7 +1425,8 @@ def build_epg(cfg, chans, extra_urls, out_path):
                             break
                         if target is None:
                             for dn in el.findall("display-name"):
-                                ks = by_name.get(norm_key(dn.text or ""), [])
+                                nk = norm_key(dn.text or "")
+                                ks = by_name.get(nk) or by_loose.get(loose_key(nk), [])
                                 if ks:
                                     target = ks[0]
                                     break
@@ -1007,8 +1443,8 @@ def build_epg(cfg, chans, extra_urls, out_path):
                                 got[key] = si
                                 st["programmes"] += 1
                         root.clear()
-            except ET.ParseError as e:
-                st["err"] = "XML оборван: %s" % e
+            except (ET.ParseError, EOFError, zlib.error, OSError) as e:
+                st["err"] = "файл оборван: %s" % type(e).__name__  # то, что успели прочитать, сохраняем
             finally:
                 f.close()
             st["channels"] = len([1 for k, v in got.items() if v == si])
@@ -1026,7 +1462,7 @@ def build_epg(cfg, chans, extra_urls, out_path):
         spool.close()
         return None, stats
     with gzip.open(out_path, "wb") as gz:
-        gz.write(b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="iptv.py %s">\n' % VERSION.encode())
+        gz.write(b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="telemix.py %s">\n' % VERSION.encode())
         for key in sorted(got):
             ch = chans[key]
             gz.write(('<channel id="%s"><display-name>%s</display-name></channel>\n' % (
@@ -1056,23 +1492,36 @@ def sort_channels(chans):
                                                  c["name"].lower()))
 
 
+def mom_channels(cfg, chans):
+    if not cfg.b("mom_category"):
+        return []
+    return sorted([c for c in chans.values() if c.get("canon") and c["canon"].get("mom")],
+                  key=lambda c: c["canon"]["mom"])
+
+
 def render_playlist(cfg, chans, full, has_epg):
     head = "#EXTM3U"
     if has_epg and cfg.base_url:
         head += ' url-tvg="%s/%s" x-tvg-url="%s/%s"' % (cfg.base_url, EPG_FILE, cfg.base_url, EPG_FILE)
     lines = [head]
-    for ch in sort_channels(chans):
-        for s in (ch["streams"] if full else ch["streams"][:1]):
+
+    def emit(ch, group):
+        for s_ in (ch["streams"] if full else ch["streams"][:1]):
             attrs = ""
             if ch.get("tvg_id"):
                 attrs += ' tvg-id="%s"' % esc(ch["tvg_id"])
             attrs += ' tvg-name="%s"' % esc(ch["name"])
             if ch.get("logo"):
                 attrs += ' tvg-logo="%s"' % esc(ch["logo"])
-            attrs += ' group-title="%s"' % esc(ch["group"])
+            attrs += ' group-title="%s"' % esc(group)
             lines.append("#EXTINF:-1%s,%s" % (attrs, ch["name"]))
-            lines.extend(s.get("opts", []))
-            lines.append(s["url"])
+            lines.extend(s_.get("opts", []))
+            lines.append(s_["url"])
+
+    for ch in mom_channels(cfg, chans):   # «Для мамы» — первой; эти каналы есть и в своих категориях
+        emit(ch, cfg.s("mom_category_name"))
+    for ch in sort_channels(chans):
+        emit(ch, ch["group"])
     return "\n".join(lines) + "\n"
 
 
@@ -1109,42 +1558,79 @@ def compute_missing(canon, chans):
     return [c["name"] for c in canon if c["priority"] and c["key"] not in have]
 
 
+def valid_time(text):
+    m = re.match(r"^\s*([01]?\d|2[0-3])[:.]?([0-5]\d)\s*$", text or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def next_run(cfg):
+    hh, mm = valid_time(cfg.s("update_time")) or (3, 0)
+    now = datetime.now()
+    nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    return nxt if nxt > now else nxt + timedelta(days=1)
+
+
+def human_delta(td):
+    mins = int(td.total_seconds() // 60)
+    return "%d ч %02d мин" % (mins // 60, mins % 60) if mins >= 60 else "%d мин" % mins
+
+
 def status_text(cfg, state):
+    """Текст состояния. Строки '## ...' — заголовки (в консоли цветные, на странице /status — рамки)."""
     last = state.get("summary") or {}
     ok = state.get("last_ok") or {}
-    lines = ["IPTV-агрегатор v%s" % VERSION, ""]
+    nxt = next_run(cfg)
+    lines = ["## Telemix %s" % VERSION]
     if not last:
-        lines.append("Обновлений ещё не было. Запустите: iptv update")
+        lines += ["Обновлений ещё не было. Первое пройдёт по расписанию или командой: telemix update", "",
+                  "## Расписание", "Следующее обновление: %s (через %s)" % (nxt.strftime("%Y-%m-%d %H:%M"),
+                                                                       human_delta(nxt - datetime.now())),
+                  "Изменить время: telemix time"]
         return "\n".join(lines) + "\n"
-    health = "OK" if last.get("status") == "ok" else "ВНИМАНИЕ: последняя операция — %s" % last.get("status")
-    lines += ["Состояние: " + health,
-              "Последняя операция: %s %s (%s), %s" % (last["ts"], last["kind"], last["status"],
-                                                      human_dur(last.get("duration", 0))),
-              "Сообщение: " + (last.get("message") or "-"), ""]
+    good = last.get("status") == "ok"
+    lines += ["Состояние: %s" % ("всё хорошо" if good else "ВНИМАНИЕ — %s: %s" % (last.get("status"),
+                                                                                  last.get("message") or "-")), "",
+              "## Обновления",
+              "Последнее: %s — %s, заняло %s" % (last["ts"], "успешно" if good else last.get("status"),
+                                                 human_dur(last.get("duration", 0))),
+              "Следующее: %s (через %s)" % (nxt.strftime("%Y-%m-%d %H:%M"), human_delta(nxt - datetime.now())),
+              "Изменить время: telemix time (сейчас каждый день в %s, время сервера)" % cfg.s("update_time")]
     if ok:
-        lines += ["Опубликованная версия: %s (от %s)" % (state.get("published", "-"), ok["ts"]),
+        lines += ["", "## Плейлист",
+                  "Версия: %s (от %s)" % (state.get("published", "-"), ok["ts"]),
                   "Каналов: %d, потоков в полном плейлисте: %d" % (ok["channels"], ok["streams_full"]),
-                  "Проверено потоков: %d, рабочих: %d, нерабочих: %d" % (ok["checked"], ok["ok_checked"],
-                                                                      ok["bad_checked"]),
-                  "Найдено дублей ссылок: %d" % ok.get("dups", 0), ""]
-        e = ok.get("epg") or {}
-        lines.append("Программа передач: %s" % (
-            "каналов %d из %d, передач %d" % (e.get("channels", 0), ok["channels"], e.get("programmes", 0))
-            if e.get("channels") else "нет данных"))
-        lines += ["", "Источники:"]
-        for s in ok["sources"]:
-            lines.append("  %-45s %s  записей %d, уникальных %d, рабочих %d, нерабочих %d%s" % (
-                short_url(s["url"])[:45], "ok " if s["ok"] else "ERR", s["entries"], s["unique"], s["good"],
-                s["bad"], ("  [%s]" % s["err"]) if s["err"] else ""))
+                  "Проверено потоков: %d — рабочих %d, нерабочих %d" % (ok["checked"], ok["ok_checked"],
+                                                                       ok["bad_checked"]),
+                  "Дублей ссылок убрано: %d" % ok.get("dups", 0)]
+        f = ok.get("filters") or {}
+        if f:
+            lines.append("Отсеяно: без русской озвучки %d, другие часовые пояса %d, взрослое %d, по правилам %d; "
+                         "склеено дублей каналов %d; сверх лимита %d" % (
+                             f.get("foreign", 0), f.get("timeshift", 0), f.get("adult", 0), f.get("excluded", 0),
+                             f.get("merged", 0), f.get("trimmed", 0) + f.get("limited", 0)))
         miss = ok.get("missing_priority", [])
-        lines += ["", "Приоритетные каналы не найдены (%d): %s" % (len(miss), ", ".join(miss) or "—")]
+        lines.append("Важные каналы без рабочих потоков (%d): %s" % (len(miss), ", ".join(miss) or "нет"))
         if ok.get("new"):
             lines.append("Новые каналы: " + ", ".join(ok["new"][:30]))
         if ok.get("lost"):
-            lines.append("Пропавшие каналы: " + ", ".join(ok["lost"][:30]))
+            lines.append("Пропали: " + ", ".join(ok["lost"][:30]))
+        lines += ["", "## Источники плейлистов"]
+        for s_ in ok["sources"]:
+            lines.append("%s %-44s записей %d, рабочих %d, нерабочих %d%s" % (
+                "✔" if s_["ok"] else "✘", short_url(s_["url"])[:44], s_["entries"], s_["good"], s_["bad"],
+                ("  [%s]" % s_["err"]) if s_["err"] else ""))
+        e = ok.get("epg") or {}
+        lines += ["", "## Программа передач",
+                  ("Есть у %d каналов из %d, передач: %d" % (e.get("channels", 0), ok["channels"],
+                                                          e.get("programmes", 0))) if e.get("channels")
+                  else "Данных нет"]
+        for s_ in e.get("sources", []):
+            lines.append("%s %-44s %s" % ("✔" if s_["ok"] else "✘", short_url(s_["url"])[:44],
+                                          ("каналов %d, передач %d" % (s_["channels"], s_["programmes"]))
+                                          if s_["ok"] else s_["err"]))
         cats = Counter(c["group"] for c in state.get("channels", {}).values())
-        lines += ["", "Категории: " + ", ".join("%s — %d" % (g, cats[g]) for g in sorted(
-            cats, key=lambda x: GROUP_ORDER.index(x) if x in GROUP_ORDER else 99))]
+        lines += ["", "## Категории"] + ["%s — %d" % (g, cats[g]) for g in sorted(
+            cats, key=lambda x: GROUP_ORDER.index(x) if x in GROUP_ORDER else 99)]
     return "\n".join(lines) + "\n"
 
 
@@ -1175,7 +1661,7 @@ def history_text(limit=100):
 
 def refresh_public_texts(cfg, state):
     pub = cfg.pub
-    atomic_write(os.path.join(pub, "status"), status_text(cfg, state))
+    atomic_write(os.path.join(pub, "status"), re.sub(r"(?m)^## (.*)$", r"── \1 ──", status_text(cfg, state)))
     atomic_write(os.path.join(pub, "statistics"), statistics_text(state))
     atomic_write(os.path.join(pub, "history"), history_text())
     atomic_write(os.path.join(pub, "status.json"), json.dumps(
@@ -1227,11 +1713,11 @@ def save_version(cfg, main, full, epg_path, state, summary):
     return ver
 
 
-def validate_new(cfg, main_text, count, prev_count):
+def validate_new(cfg, main_text, count, prev_count, entries=None):
     problems = []
     parsed = parse_m3u(main_text)[1]
-    if len(parsed) != count:
-        problems.append("плейлист не проходит разбор (%d из %d записей)" % (len(parsed), count))
+    if len(parsed) != (entries if entries is not None else count):
+        problems.append("плейлист не проходит разбор (%d из %d записей)" % (len(parsed), entries or count))
     if count < cfg.i("min_channels_abs"):
         problems.append("слишком мало каналов: %d (минимум %d)" % (count, cfg.i("min_channels_abs")))
     if prev_count >= 20 and count < prev_count * cfg.f("min_channels_ratio"):
@@ -1285,7 +1771,7 @@ def update_url_stats(state, results):
 
 def publish_flow(cfg, state, chans, canon, rules, summary, results, src_results, per_src, epg_path, epg_stats,
                  t0, kind):
-    """Общая часть update/recheck: категории, плейлисты, проверка, публикация."""
+    """Общая часть: категории, плейлисты, проверка, публикация."""
     for ch in chans.values():
         ch["group"] = categorize(ch, rules)
     prev_count = len(state.get("channels", {}))
@@ -1298,7 +1784,7 @@ def publish_flow(cfg, state, chans, canon, rules, summary, results, src_results,
     old_keys, new_keys = set(state.get("channels", {})), set(chans)
     summary["new"] = sorted(chans[k]["name"] for k in new_keys - old_keys) if old_keys else []
     summary["lost"] = sorted(state["channels"][k]["name"] for k in old_keys - new_keys)
-    problems = validate_new(cfg, main, len(chans), prev_count)
+    problems = validate_new(cfg, main, len(chans), prev_count, len(chans) + len(mom_channels(cfg, chans)))
     if problems:
         summary["status"] = "rejected"
         summary["message"] = "Публикация отменена, прежний плейлист сохранён: " + "; ".join(problems)
@@ -1336,20 +1822,61 @@ def cmd_update(cfg, args):
     summary = make_summary("update", t0)
     canon, cmap = load_canon()
     rules = load_rules()
+    ui.banner("Telemix %s — обновление" % VERSION)
     try:
-        urls = read_list_file("sources.txt")
-        if not urls:
+        ui.stage(1, "Источники плейлистов")
+        lines = read_list_file("sources.txt")
+        if not lines:
             raise RuntimeError("в config/sources.txt нет источников")
-        src_results = fetch_sources(cfg, urls)
-        if not any(s["ok"] for s in src_results):
+        with ui.spin("Ищу плейлисты (в том числе на m3u.su)") as sp:
+            specs, notes = expand_sources(cfg, lines)
+            sp.done_text("Список источников собран: %d" % len(specs))
+        for n in notes:
+            ui.item(n, "info" if "пропущен" not in n else "warn")
+        with ui.spin("Скачиваю плейлисты") as sp:
+            src_results = fetch_sources(cfg, specs)
+            sp.done_text("Скачано плейлистов: %d из %d" % (sum(1 for r in src_results if r["ok"]), len(src_results)))
+        for r in src_results:
+            if r["ok"]:
+                ui.item("%s — %d записей" % (short_url(r["url"]), len(r["entries"])), "ok")
+            else:
+                ui.item("%s — %s" % (short_url(r["url"]), r["err"]), "warn")
+        if not any(r["ok"] for r in src_results):
             raise RuntimeError("ни один источник не доступен — прежний плейлист сохранён")
-        chans, stats, per_src = build_channels(cfg, src_results, cmap, rules, state)
-        items = {}
-        for ch in chans.values():
-            for c in ch["cands"]:
-                items[c["url"]] = c["opts"]
-        log.info("каналов: %d, уникальных потоков: %d, дублей ссылок: %d", len(chans), len(items), stats["dups"])
-        results = check_all(list(items.items()), cfg, cfg.i("sample_bytes"), "проверка потоков")
+        can_probe = bool(shutil.which("ffprobe")) and cfg.s("use_ffprobe").lower() not in ("no", "false", "0")
+        chans, stats, per_src = build_channels(cfg, src_results, cmap, rules, state, can_probe)
+        w1 = cfg.i("wave1_candidates")
+        n_urls = len({c["url"] for ch in chans.values() for c in ch["cands"]})
+        ui.item("Подходящих каналов: %d, ссылок: %d" % (len(chans), n_urls), "info")
+        ui.item("Отсеяно: без русской озвучки %d, другие часовые пояса %d, взрослое %d, по правилам %d; "
+                "склеено дублей каналов %d%s" % (stats["foreign"], stats["timeshift"], stats["adult"],
+                                                 stats["excluded"], stats["merged"],
+                                                 ("; сверх лимита %d" % stats["trimmed"]) if stats["trimmed"] else ""),
+                "info")
+        if not can_probe and cfg.b("ru_filter"):
+            ui.item("ffprobe не установлен: мировые бренды из смешанных источников не берутся "
+                    "(для них нужна проверка звуковой дорожки: apt install ffmpeg)", "info")
+
+        ui.stage(2, "Проверка потоков")
+        results = {}
+        with ui.spin("Проверяю потоки") as sp:
+            wave1 = {}
+            for ch in chans.values():
+                for c in ch["cands"][:w1]:
+                    wave1[c["url"]] = c["opts"]
+            results.update(check_all(list(wave1.items()), cfg, cfg.i("sample_bytes"), "Проверяю потоки", sp))
+            want, wave2 = min(2, cfg.i("max_streams_per_channel")), {}
+            for ch in chans.values():
+                if sum(1 for c in ch["cands"][:w1] if results.get(c["url"], {}).get("ok")) < want:
+                    for c in ch["cands"][w1:]:
+                        wave2[c["url"]] = c["opts"]
+            if wave2:
+                results.update(check_all(list(wave2.items()), cfg, cfg.i("sample_bytes"), "Ищу запасные потоки", sp))
+            lang_bad = verify_languages(cfg, chans, results)
+            ok_n = sum(1 for r in results.values() if r["ok"])
+            sp.done_text("Проверено %d потоков — рабочих %d" % (len(results), ok_n))
+        if lang_bad:
+            ui.item("Без русской озвучки отброшено потоков: %d" % lang_bad, "info")
         update_url_stats(state, results)
         for si in range(len(src_results)):
             per_src[si]["good"] = per_src[si]["bad"] = 0
@@ -1360,37 +1887,62 @@ def cmd_update(cfg, args):
                     per_src[c["src"]]["good" if r["ok"] else "bad"] += 1
         chans = finalize_channels(cfg, chans, results, rules, state.get("urls", {}))
         apply_ffprobe(cfg, chans)
-        summary["sources"] = [{"url": s["url"], "ok": s["ok"], "err": s["err"], "entries": per_src[i]["entries"],
+        stats["limited"] = limit_channels(cfg, chans)
+        ui.item("Каналов с рабочими потоками: %d (потоков: %d)" % (
+            len(chans), sum(len(c["streams"]) for c in chans.values())), "ok")
+        summary["sources"] = [{"url": s_["url"], "ok": s_["ok"], "err": s_["err"], "entries": per_src[i]["entries"],
                                "unique": per_src[i]["unique"], "good": per_src[i]["good"], "bad": per_src[i]["bad"]}
-                              for i, s in enumerate(src_results)]
-        summary.update({"checked": len(results), "ok_checked": sum(1 for r in results.values() if r["ok"]),
-                        "dups": stats["dups"]})
+                              for i, s_ in enumerate(src_results)]
+        summary.update({"checked": len(results), "ok_checked": ok_n, "dups": stats["dups"], "filters": dict(stats)})
         summary["bad_checked"] = summary["checked"] - summary["ok_checked"]
-        # EPG
+
+        ui.stage(3, "Программа передач")
         epg_path, epg_stats = None, {}
         if cfg.b("epg_enabled") and not args.no_epg:
-            extra = sorted(set(u for s in src_results for u in s["epg"]))
+            extra = sorted(set(u for s_ in src_results for u in s_["epg"]))
             tmp_epg = os.path.join(DATA_DIR, "epg.new.xml.gz")
-            try:
-                epg_path, epg_stats = build_epg(cfg, chans, extra, tmp_epg)
-            except Exception as e:
-                log.error("EPG: %s", e)
-                epg_stats = {"error": str(e)}
+            with ui.spin("Скачиваю и сопоставляю программу") as sp:
+                try:
+                    epg_path, epg_stats = build_epg(cfg, chans, extra, tmp_epg)
+                except Exception as e:
+                    log.error("EPG: %s", e)
+                    epg_stats = {"error": str(e), "sources": []}
+                sp.done_text("Программа найдена для %d каналов из %d" % (epg_stats.get("channels", 0), len(chans)))
+            for s_ in epg_stats.get("sources", []):
+                if s_["ok"]:
+                    ui.item("%s — каналов %d, передач %d" % (short_url(s_["url"]), s_["channels"], s_["programmes"]))
+                else:
+                    ui.item("%s — %s" % (short_url(s_["url"]), s_["err"]), "warn")
             if not epg_path:  # EPG не собрался — оставляем прежний и прежние tvg-id
                 prev = state.get("channels", {})
                 for k, ch in chans.items():
                     ch["tvg_id"] = prev.get(k, {}).get("tvg_id", "") if state.get("epg_ok") else ""
-        log.info("итого каналов: %d, потоков (до %d на канал): %d", len(chans), cfg.i("max_streams_per_channel"),
-                 sum(len(c["streams"]) for c in chans.values()))
+                ui.item("Новая программа не собралась — остаётся прежняя", "warn")
+        else:
+            ui.item("Программа передач отключена в настройках", "info")
+
+        ui.stage(4, "Публикация")
         ok = publish_flow(cfg, state, chans, canon, rules, summary, results, src_results, per_src, epg_path,
                           epg_stats, t0, "update")
         if epg_path and os.path.exists(epg_path):
             os.unlink(epg_path)
+        if ok:
+            ui.item("Плейлист опубликован: каналов %d, потоков %d" % (summary["channels"], summary["streams_full"]))
+            n_mom = len(mom_channels(cfg, chans))
+            if n_mom:
+                ui.item("Категория «%s»: %d каналов" % (cfg.s("mom_category_name"), n_mom))
+            miss = summary.get("missing_priority", [])
+            if miss:
+                ui.item("Важные каналы без рабочих потоков: %s" % ", ".join(miss), "warn")
+            ui.out("\n  %sГотово за %s.%s\n" % (ui.G, human_dur(time.time() - t0), ui.N))
+        else:
+            ui.item(summary["message"], "err")
         return 0 if ok else 2
     except Busy:
         raise
     except Exception as e:
         log.error("ошибка обновления: %s", e, exc_info=not isinstance(e, RuntimeError))
+        ui.item("Ошибка: %s" % e, "err")
         summary["status"], summary["message"] = "error", str(e)
         summary["duration"] = time.time() - t0
         state["summary"] = summary
@@ -1403,345 +1955,120 @@ def cmd_update(cfg, args):
         return 1
 
 
-def cmd_recheck(cfg, args):
-    """Лёгкая перепроверка уже опубликованных потоков (по таймеру между полными обновлениями)."""
-    t0 = time.time()
-    state = load_json(STATE_FILE, {})
-    if not state.get("channels"):
-        log.info("нечего перепроверять — сначала iptv update")
-        return 0
-    canon, _ = load_canon()
-    rules = load_rules()
-    summary = make_summary("recheck", t0)
-    chans = restore_state_channels(state["channels"], canon)
-    items = {}
-    for ch in chans.values():
-        for s in ch["streams"] + ch.get("retry", []):
-            items[s["url"]] = s.get("opts", [])
-    results = check_all(list(items.items()), cfg, cfg.i("recheck_sample_bytes"), "перепроверка")
-    update_url_stats(state, results)
-    new = {}
-    for key, ch in chans.items():
-        good, retry = [], []
-        for s in ch["streams"] + ch.get("retry", []):
-            r = results.get(s["url"])
-            if r is None or r.get("skipped"):
-                (good if s in ch["streams"] else retry).append(s)
-                continue
-            if r["ok"]:
-                s2 = dict(s)
-                s2.update({"res": r["res"] or s.get("res", ""), "h": r["h"] or s.get("h", 0), "speed": r["speed"],
-                           "lat": r["lat"], "kind": r["kind"] or s.get("kind", ""), "ts": r["ts"]})
-                s2["score"] = stream_score(r, s.get("hint", 0), s["url"]) if r["h"] else s.get("score", 0)
-                good.append(s2)
-            elif state["urls"].get(s["url"], {}).get("fail", 0) <= 3:
-                retry.append({"url": s["url"], "opts": s.get("opts", []), "src": s.get("src", -1)})
-        if good:
-            good.sort(key=lambda x: x["score"], reverse=True)
-            ch["streams"], ch["retry"] = good, retry[:5]
-            new[key] = ch
-    base = state.get("last_ok") or {}
-    summary.update({"checked": len(results), "ok_checked": sum(1 for r in results.values() if r["ok"]),
-                    "sources": base.get("sources", []), "dups": base.get("dups", 0)})
-    summary["bad_checked"] = summary["checked"] - summary["ok_checked"]
-    summary["message"] = "Перепроверка: исключено каналов %d" % (len(chans) - len(new))
-    ok = publish_flow(cfg, state, new, canon, rules, summary, None, None, None, None, base.get("epg", {}), t0,
-                      "recheck")
-    return 0 if ok else 2
+# ----------------------------------------------------------------------------
+# Расписание: один раз в сутки (systemd timer или cron)
+# ----------------------------------------------------------------------------
+def apply_timers(cfg):
+    hh, mm = valid_time(cfg.s("update_time")) or (3, 0)
+    has_systemd = os.path.isdir("/run/systemd/system") and shutil.which("systemctl")
+    if not has_systemd:
+        atomic_write("/etc/cron.d/telemix", "# Создано Telemix — меняется командой: telemix time\n"
+                     "%d %d * * * root /usr/local/bin/telemix update >> %s 2>&1\n" % (mm, hh, LOG_FILE))
+        return "cron: каждый день в %02d:%02d" % (hh, mm)
+    atomic_write("/etc/systemd/system/telemix-update.service", (
+        "[Unit]\nDescription=Telemix: ежедневное обновление\nAfter=network-online.target\n"
+        "Wants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/telemix update\n"
+        "Nice=10\nTimeoutStartSec=3h\n"))
+    atomic_write("/etc/systemd/system/telemix-update.timer", (
+        "[Unit]\nDescription=Telemix: обновление каждый день в %02d:%02d\n\n[Timer]\n"
+        "OnCalendar=*-*-* %02d:%02d:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n") % (hh, mm, hh, mm))
+    subprocess.run(["systemctl", "daemon-reload"], check=False)
+    subprocess.run(["systemctl", "enable", "telemix-update.timer"], check=False, capture_output=True)
+    subprocess.run(["systemctl", "restart", "telemix-update.timer"], check=False, capture_output=True)
+    return "каждый день в %02d:%02d" % (hh, mm)
 
 
-def cmd_check(cfg, args):
-    state = load_json(STATE_FILE, {})
-    chans = state.get("channels", {})
-    items, owner = {}, {}
-    for k, c in chans.items():
-        if args.name and args.name.lower() not in c["name"].lower():
-            continue
-        for s in c["streams"] + c.get("retry", []):
-            items[s["url"]] = s.get("opts", [])
-            owner[s["url"]] = c["name"]
-    if not items:
-        print("Нет потоков для проверки (сначала iptv update или проверьте имя канала).")
+def cmd_time(cfg, args):
+    cur = cfg.s("update_time")
+    val = args.value
+    if not val:
+        if not sys.stdin.isatty():
+            print("Сейчас обновление идёт каждый день в %s (время сервера). Пример: telemix time 04:30" % cur)
+            return 0
+        ui.banner("Telemix — время обновления")
+        print("\n  Сейчас обновление идёт каждый день в %s (время сервера: %s)." % (
+            cur, time.strftime("%H:%M %Z")))
+        val = input("  Новое время ЧЧ:ММ (Enter — оставить %s): " % cur).strip() or cur
+    t = valid_time(val)
+    if not t:
+        print("Не похоже на время. Пример: 03:00 или 4:30")
         return 1
-    res = check_all(list(items.items()), cfg, cfg.i("sample_bytes"), "проверка")
-    rows = [[owner[u], "OK" if r["ok"] else "FAIL", r["kind"] or "-", r["res"] or "-", r["speed"], r["lat"],
-             r["err"], short_url(u)] for u, r in sorted(res.items(), key=lambda x: owner[x[0]])]
-    print(table(rows, ["Канал", "Статус", "Тип", "Разр.", "кбит/с", "мс", "Ошибка", "Поток"]))
-    good = sum(1 for r in res.values() if r["ok"])
-    print("\nРабочих: %d из %d (плейлист не изменён; для публикации — iptv recheck)" % (good, len(res)))
+    new = "%02d:%02d" % t
+    if os.geteuid() != 0:
+        print("Нужны права root: sudo telemix time %s" % new)
+        return 1
+    set_conf_key("update_time", new)
+    res = apply_timers(Cfg())
+    ui.item("Готово: обновление %s (время сервера)" % res)
     return 0
 
 
 def cmd_status(cfg, args):
     state = load_json(STATE_FILE, {})
-    print(status_text(cfg, state))
-    if shutil.which("systemctl"):
-        out = subprocess.run("systemctl list-timers 'iptv-*' --no-pager 2>/dev/null", shell=True,
-                             capture_output=True, text=True).stdout.strip()
-        if out:
-            print("Расписание:\n" + out)
+    ui.banner("Telemix — состояние")
+    for l in status_text(cfg, state).splitlines():
+        if l.startswith("## "):
+            ui.out("\n%s▸ %s%s" % (ui.H, l[3:], ui.N))
+        elif l.startswith("✔"):
+            ui.out("  %s✔%s%s" % (ui.G, ui.N, l[1:]))
+        elif l.startswith("✘"):
+            ui.out("  %s✘%s%s" % (ui.R, ui.N, l[1:]))
+        else:
+            ui.out("  " + l if l else "")
     if cfg.base_url:
-        print("\nПлейлист: %s/" % cfg.base_url)
+        ui.out("\n  Ссылка для плеера: %s%s%s\n" % (ui.B, cfg.base_url, ui.N))
+    if not ui.tty:
+        print(status_text(cfg, state))
     return 0
 
 
-def cmd_logs(cfg, args):
-    if not os.path.exists(LOG_FILE):
-        print("Логов пока нет.")
-        return 0
-    if args.follow:
-        os.execvp("tail", ["tail", "-n", str(args.lines), "-f", LOG_FILE])
-    os.execvp("tail", ["tail", "-n", str(args.lines), LOG_FILE])
-
-
-def cmd_missing(cfg, args):
-    state = load_json(STATE_FILE, {})
-    miss = (state.get("last_ok") or {}).get("missing_priority")
-    if miss is None:
-        print("Данных нет — запустите iptv update.")
+# ----------------------------------------------------------------------------
+# CLI: для людей только update / status / time. Служебные команды начинаются с «_».
+# ----------------------------------------------------------------------------
+def hidden_command(argv):
+    """Служебные команды для установщика (в справке не показываются)."""
+    cfg = Cfg()
+    cmd = argv[0]
+    if cmd == "_version":
+        print("telemix %s" % VERSION)
+    elif cmd == "_get" and len(argv) == 2:
+        print(cfg.s(argv[1]) if argv[1] in DEFAULTS else "")
+    elif cmd == "_set" and len(argv) == 3 and argv[1] in DEFAULTS:
+        set_conf_key(argv[1], argv[2])
+    elif cmd == "_apply-timers":
+        print(apply_timers(cfg))
     else:
-        print("Приоритетные каналы без рабочих потоков (%d):\n  %s" % (len(miss), "\n  ".join(miss) or "—"))
-        no_epg = os.path.join(REPORTS_DIR, "no_epg.txt")
-        if os.path.exists(no_epg):
-            n = len([l for l in open(no_epg, encoding="utf-8").read().splitlines() if l.strip()])
-            print("\nКаналов без программы передач: %d (список: %s)" % (n, no_epg))
+        return 1
     return 0
 
 
-def cmd_restore(cfg, args):
-    vs = list_versions()
-    state = load_json(STATE_FILE, {})
-    cur = state.get("published")
-    if args.target == "list" or not vs:
-        for v in vs:
-            meta = load_json(os.path.join(VERSIONS_DIR, v, "meta.json"), {})
-            print("%s %s каналов %s, потоков %s" % (v, "*" if v == cur else " ", meta.get("channels", "?"),
-                                                    meta.get("streams_full", "?")))
-        if not vs:
-            print("Сохранённых версий нет.")
-        return 0
-    if args.target:
-        ver = args.target if args.target in vs else None
-        if ver is None and args.target.isdigit() and 1 <= int(args.target) <= len(vs):
-            ver = vs[-int(args.target)]  # 1 = последняя, 2 = предыдущая...
-        if ver is None:
-            print("Версия не найдена. Список: iptv restore list")
-            return 1
-    else:
-        older = [v for v in vs if cur is None or v < cur]
-        if not older:
-            print("Предыдущей версии нет.")
-            return 1
-        ver = older[-1]
-    deploy_version(cfg, ver)
-    gz = os.path.join(VERSIONS_DIR, ver, "state.json.gz")
-    if os.path.exists(gz):
-        state = json.loads(gzip.open(gz, "rb").read().decode("utf-8"))
-    state["published"] = ver
-    summary = make_summary("restore", time.time())
-    summary.update({"message": "Восстановлена версия %s" % ver})
-    meta = load_json(os.path.join(VERSIONS_DIR, ver, "meta.json"), {})
-    summary.update({k: meta.get(k, 0) for k in ("channels", "streams_full")})
-    state["summary"] = summary
-    state["last_ok"] = meta or state.get("last_ok")
-    save_json(STATE_FILE, state)
-    add_history(summary)
-    refresh_public_texts(cfg, state)
-    print("Восстановлена версия %s" % ver)
-    return 0
-
-
-def sources_file_cmd(fname, args):
-    path = os.path.join(CONF_DIR, fname)
-    if not os.path.exists(path):
-        os.makedirs(CONF_DIR, exist_ok=True)
-        src = os.path.join(DEFAULT_CONF_DIR, fname)
-        if os.path.exists(src):
-            shutil.copy(src, path)
-        else:
-            open(path, "w").write("")
-    lines = open(path, encoding="utf-8").read().split("\n")
-    act = args.action
-    if act == "list":
-        for u in read_list_file(fname):
-            print(u)
-    elif act == "add":
-        if not args.url or not re.match(r"https?://", args.url):
-            print("Нужен URL вида https://...")
-            return 1
-        if args.url in read_list_file(fname):
-            print("Уже есть.")
-            return 0
-        atomic_write(path, "\n".join(l for l in lines if l != "" or False).rstrip("\n") + "\n" + args.url + "\n")
-        print("Добавлено: " + args.url)
-    elif act == "remove":
-        keep = [l for l in lines if l.split(" #")[0].strip() != args.url]
-        if len(keep) == len(lines):
-            print("Не найдено.")
-            return 1
-        atomic_write(path, "\n".join(keep))
-        print("Удалено: " + args.url)
-    elif act == "test":
-        for u in read_list_file(fname):
-            try:
-                t0 = time.time()
-                data = http_get(u, 40, max_bytes=2 * 1024 * 1024)
-                if data[:2] == b"\x1f\x8b":
-                    data = gzip.decompress(data)
-                info = ""
-                if fname == "sources.txt":
-                    info = "каналов %d" % len(parse_m3u(data.decode("utf-8", "replace"))[1])
-                print("OK   %-60s %s (%.1fс)" % (u[:60], info, time.time() - t0))
-            except Exception as e:
-                print("FAIL %-60s %s" % (u[:60], err_str(e)))
-    return 0
-
-
-def cmd_config(cfg, args):
-    if args.action == "set":
-        if args.key not in DEFAULTS:
-            print("Неизвестный параметр. Доступные: " + ", ".join(sorted(DEFAULTS)))
-            return 1
-        set_conf_key(args.key, args.value)
-        print("%s = %s" % (args.key, args.value))
-        if args.key in ("update_hours", "recheck_hours") and not args.no_apply:
-            apply_timers(Cfg())
-    elif args.action == "get":
-        print(cfg.s(args.key) if args.key in DEFAULTS else "")
-    else:
-        for k in DEFAULTS:
-            print("%-26s = %s" % (k, cfg.s(k)))
-        print("\nФайл: " + cfg.path)
-    return 0
-
-
-# ----------------------------------------------------------------------------
-# Расписание: systemd timer (или cron, если systemd нет)
-# ----------------------------------------------------------------------------
-def timer_calendar(hours, minute, daily_hour):
-    if hours < 1:
-        return None
-    if hours == 24:
-        return "*-*-* %02d:%02d:00" % (daily_hour, minute)
-    if hours < 24 and 24 % hours == 0:
-        return "*-*-* 00/%d:%02d:00" % (hours, minute)
-    return None
-
-
-def apply_timers(cfg):
-    uh, rh = cfg.i("update_hours"), cfg.i("recheck_hours")
-    jobs = [("update", uh, 0, 4)]
-    if rh and rh < uh:
-        jobs.append(("recheck", rh, 30, 0))
-    has_systemd = os.path.isdir("/run/systemd/system") and shutil.which("systemctl")
-    if not has_systemd:
-        lines = ["# Создано iptv.py — не редактируйте вручную (iptv config set update_hours N)"]
-        for name, h, minute, dh in jobs:
-            expr = "%d %d * * *" % (minute, dh) if h == 24 else "%d */%d * * *" % (minute, max(h, 1))
-            lines.append("%s root /usr/local/bin/iptv %s >> %s 2>&1" % (expr, name, LOG_FILE))
-        atomic_write("/etc/cron.d/iptv", "\n".join(lines) + "\n")
-        print("Расписание записано в /etc/cron.d/iptv")
-        return
-    for name in ("update", "recheck"):
-        atomic_write("/etc/systemd/system/iptv-%s.service" % name, (
-            "[Unit]\nDescription=IPTV aggregator: %s\nAfter=network-online.target\nWants=network-online.target\n\n"
-            "[Service]\nType=oneshot\nExecStart=/usr/local/bin/iptv %s\nNice=10\nTimeoutStartSec=3h\n") % (name, name))
-    active = set()
-    for name, h, minute, dh in jobs:
-        cal = timer_calendar(h, minute, dh)
-        if cal:
-            sched = "OnCalendar=%s\nRandomizedDelaySec=300\nPersistent=true\n" % cal
-        else:
-            sched = "OnBootSec=20min\nOnUnitActiveSec=%dh\n" % max(h, 1)
-        atomic_write("/etc/systemd/system/iptv-%s.timer" % name, (
-            "[Unit]\nDescription=IPTV aggregator: %s (каждые %d ч)\n\n[Timer]\n%s\n[Install]\n"
-            "WantedBy=timers.target\n") % (name, h, sched))
-        active.add(name)
-    subprocess.run(["systemctl", "daemon-reload"], check=False)
-    for name in ("update", "recheck"):
-        unit = "iptv-%s.timer" % name
-        if name in active:
-            subprocess.run(["systemctl", "enable", "--now", unit], check=False, capture_output=True)
-            subprocess.run(["systemctl", "restart", unit], check=False, capture_output=True)
-        else:
-            subprocess.run(["systemctl", "disable", "--now", unit], check=False, capture_output=True)
-    print("Расписание: полное обновление каждые %d ч%s" % (uh, ", перепроверка каждые %d ч" % rh if "recheck" in active
-                                                          else ""))
-
-
-# ----------------------------------------------------------------------------
-# CLI
-# ----------------------------------------------------------------------------
 def main():
-    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # iptv status | head — без трейсбека
-    ap = argparse.ArgumentParser(prog="iptv", description="IPTV-агрегатор v%s" % VERSION)
-    sub = ap.add_subparsers(dest="cmd")
-    p = sub.add_parser("update", help="принудительное полное обновление")
-    p.add_argument("--no-epg", action="store_true", help="не обновлять программу передач")
-    sub.add_parser("recheck", help="перепроверить опубликованные потоки и обновить плейлист")
-    p = sub.add_parser("check", help="проверить потоки и показать отчёт (ничего не публикует)")
-    p.add_argument("name", nargs="?", help="часть названия канала")
-    sub.add_parser("status", help="состояние сервиса")
-    p = sub.add_parser("logs", help="лог")
-    p.add_argument("-f", "--follow", action="store_true")
-    p.add_argument("-n", "--lines", type=int, default=60)
-    p = sub.add_parser("restore", help="восстановить предыдущую версию (list | N | имя версии)")
-    p.add_argument("target", nargs="?")
-    sub.add_parser("missing", help="ненайденные приоритетные каналы")
-    for nm, hp in (("sources", "источники плейлистов"), ("epg", "источники программы передач")):
-        p = sub.add_parser(nm, help=hp)
-        p.add_argument("action", choices=["list", "add", "remove", "test"])
-        p.add_argument("url", nargs="?")
-    p = sub.add_parser("config", help="настройки: iptv config [get K | set K V]")
-    p.add_argument("action", nargs="?", default="show", choices=["show", "get", "set"])
-    p.add_argument("key", nargs="?")
-    p.add_argument("value", nargs="?")
-    p.add_argument("--no-apply", action="store_true")
-    sub.add_parser("apply-timers", help="пересоздать расписание (служебная)")
-    sub.add_parser("version")
-    p = sub.add_parser("setup", help="повторный запуск установщика (смена домена, HTTPS, обновление кода)")
-    p.add_argument("rest", nargs=argparse.REMAINDER)
-    sub.add_parser("https", help="получить сертификат и включить HTTPS")
-    sub.add_parser("upgrade", help="обновить код из репозитория")
-    p = sub.add_parser("rollback", help="откат установки/обновления кода (list | N)")
-    p.add_argument("target", nargs="?")
-    p.add_argument("-y", "--yes", action="store_true", help="без подтверждения")
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    if len(sys.argv) > 1 and sys.argv[1].startswith("_"):
+        return hidden_command(sys.argv[1:])
+    ap = argparse.ArgumentParser(prog="telemix", description="Telemix v%s" % VERSION)
+    sub = ap.add_subparsers(dest="cmd", metavar="команда")
+    p = sub.add_parser("update", help="обновить каналы и программу передач прямо сейчас")
+    p.add_argument("--no-epg", action="store_true", help=argparse.SUPPRESS)
+    sub.add_parser("status", help="состояние, когда было последнее обновление и когда будет следующее")
+    p = sub.add_parser("time", help="изменить время ежедневного обновления (по умолчанию 03:00)")
+    p.add_argument("value", nargs="?", help="например 04:30")
     args = ap.parse_args()
     if not args.cmd:
         ap.print_help()
         return 0
     cfg = Cfg()
-    if args.cmd == "version":
-        print("iptv %s" % VERSION)
-        return 0
-    if args.cmd == "rollback":
-        os.execvp("bash", ["bash", os.path.join(REPO_DIR, "iptv.sh"), "--rollback"] + ([args.target] if args.target else [])
-                  + (["--yes"] if args.yes else []))
-    if args.cmd in ("setup", "https", "upgrade"):
-        extra = {"https": ["--https"], "upgrade": ["--upgrade"], "setup": args.rest if args.cmd == "setup" else []}
-        os.execvp("bash", ["bash", os.path.join(REPO_DIR, "iptv.sh")] + extra[args.cmd])
-    if args.cmd in ("sources", "epg"):
-        return sources_file_cmd("sources.txt" if args.cmd == "sources" else "epg_sources.txt", args)
-    if args.cmd == "config":
-        return cmd_config(cfg, args)
-    if args.cmd == "apply-timers":
-        apply_timers(cfg)
-        return 0
-    if args.cmd in ("update", "recheck", "check", "restore"):
-        setup_logging(verbose=True)
     if args.cmd == "status":
         return cmd_status(cfg, args)
-    if args.cmd == "logs":
-        return cmd_logs(cfg, args)
-    if args.cmd == "missing":
-        return cmd_missing(cfg, args)
-    fn = {"update": cmd_update, "recheck": cmd_recheck, "check": cmd_check, "restore": cmd_restore}[args.cmd]
+    if args.cmd == "time":
+        return cmd_time(cfg, args)
+    setup_logging()
     try:
         with Lock():
-            return fn(cfg, args)
+            return cmd_update(cfg, args)
     except Busy:
-        print("Уже выполняется другая операция (update/recheck) — повторите позже.")
-        return 0 if args.cmd == "recheck" else 3
+        print("Обновление уже идёт — подождите, пока закончится.")
+        return 3
 
 
 if __name__ == "__main__":

@@ -1,11 +1,21 @@
 # ============================================================================
 # Источники программы передач (XMLTV, можно .xml.gz). Порядок = приоритет:
 # для канала берётся программа из первого источника, где она нашлась.
-# Дополнительно автоматически используются ссылки url-tvg из заголовков
-# плейлистов-источников. Недоступные источники пропускаются (видно в iptv status).
-# Добавить: iptv epg add URL    Удалить: iptv epg remove URL    Проверить: iptv epg test
+# Недоступные источники просто пропускаются (в «telemix status» видно, какие работают).
+# Дополнительно подхватываются ссылки, которые указаны в самих плейлистах.
 # ============================================================================
 https://iptvx.one/EPG
-https://www.teleguide.info/download/new3/xmltv.xml.gz
-https://epg.one/epg2.xml.gz
+https://iptvx.one/epg/epg_lite.xml.gz
 http://epg.it999.ru/epg2.xml.gz
+http://epg.it999.ru/edem.xml.gz
+https://www.teleguide.info/download/new3/xmltv.xml.gz
+http://programtv.ru/xmltv.xml.gz
+https://epg.one/epg2.xml.gz
+https://ottepg.ru/ottepg.xml.gz
+http://stb.shara-tv.org/epg/epgtv.xml.gz
+http://st.kineskop.tv/epg.xml.gz
+https://webarmen.com/my/iptv/xmltv.xml.gz
+http://epg.auratv.fun/EPG/xmltv.xml.gz
+https://iptvx.site/epg_lite.xml.gz
+http://topiptv.info/download/topiptv.xml.gz
+https://epgshare01.online/epgshare01/epg_ripper_RU1.xml.gz

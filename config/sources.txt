@@ -1,20 +1,19 @@
 # ============================================================================
-# Источники плейлистов (M3U). По одной ссылке в строке, порядок = приоритет:
-# при равном качестве выше будут потоки из источников, стоящих выше.
-# Добавить:   iptv sources add URL      Удалить: iptv sources remove URL
-# Проверить:  iptv sources test
-# Строки с # игнорируются.
+# Источники плейлистов. По одной ссылке в строке; порядок = приоритет.
+# Строка «m3u.su» подключает сразу все живые плейлисты агрегатора m3u.su
+# (взрослые, камеры, не-RU и «мёртвые» пропускаются автоматически, настройки — в telemix.conf).
+# Пометка «trusted» — источник целиком про RU-каналы: все его каналы считаются RU.
+# У остальных источников каждый канал проходит проверку на русскую озвучку
+# (кириллическое название, метки RU в плейлисте, известные RU-бренды вроде Discovery и National Geographic).
+# Строки с # игнорируются. После правки файла ничего перезапускать не нужно.
 # ============================================================================
 
-# Российский плейлист проекта ngrch/iptv (основной и расширенный)
-https://ngrch.github.io/iptv/ru.m3u
-https://ngrch.github.io/iptv/ru_full.m3u
+# Готовые плейлисты RU-каналов
+https://ngrch.github.io/iptv/ru.m3u  trusted
+https://ngrch.github.io/iptv/ru_full.m3u  trusted
+https://iptv-org.github.io/iptv/countries/ru.m3u  trusted
+https://loganettv.github.io/playlists/all.m3u  trusted
+https://raw.githubusercontent.com/Dimonovich/TV/Dimonovich/FREE/TV
 
-# iptv-org: каналы России
-https://iptv-org.github.io/iptv/countries/ru.m3u
-
-# Другие публичные источники (раскомментируйте после проверки: iptv sources test).
-# Они перечислены как источники у ngrch/iptv; точные адреса плейлистов смотрите на их страницах:
-#   m3u.su                          https://m3u.su
-#   loganettv/playlists             https://github.com/loganettv/playlists
-#   Dimonovich/TV                   https://github.com/Dimonovich/TV
+# Агрегатор плейлистов (сам обходит страницы и выбирает рабочие)
+m3u.su min_online=50
