@@ -5,7 +5,9 @@
 # Дополнительно подхватываются ссылки, которые указаны в самих плейлистах.
 # ============================================================================
 https://iptvx.one/EPG
+https://iptvx.one/epg/epg.xml.gz
 https://iptvx.one/epg/epg_lite.xml.gz
+http://epg.it999.ru/epg.xml.gz
 http://epg.it999.ru/epg2.xml.gz
 http://epg.it999.ru/edem.xml.gz
 https://www.teleguide.info/download/new3/xmltv.xml.gz
@@ -21,5 +23,3 @@ http://topiptv.info/download/topiptv.xml.gz
 https://epgshare01.online/epgshare01/epg_ripper_RU1.xml.gz
 https://containercinema.b-cdn.net/ant-8e114372e7/public/antenna-kino.xml.gz
 https://epgshare01.online/epgshare01/epg_ripper_ALL_SOURCES1.xml.gz
-https://iptvx.one/epg/epg.xml.gz
-http://epg.it999.ru/epg.xml.gz
