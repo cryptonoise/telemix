@@ -796,7 +796,7 @@ show_menu() {
     printf '\n'
     if [ "$upd" = 1 ]; then printf '   %s1%s  Обновить Telemix до версии %s\n' "$C_B" "$C_N" "$newest"
     else printf '   %s1%s  Обновить Telemix (скачать код заново)\n' "$C_B" "$C_N"; fi
-    printf '   %s2%s  Обновить плейлист (то же, что telemix update)\n' "$C_B" "$C_N"
+    printf '   %s2%s  Обновить плейлист\n' "$C_B" "$C_N"
     printf '   %s3%s  Изменить настройки (домен, время обновления, «Для мамы», HTTPS)\n' "$C_B" "$C_N"
     printf '   %s4%s  Найти новые источники (поиск плейлистов на GitHub)\n' "$C_B" "$C_N"
     printf '   %s5%s  Служебные команды\n' "$C_B" "$C_N"
