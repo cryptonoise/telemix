@@ -21,3 +21,5 @@ http://topiptv.info/download/topiptv.xml.gz
 https://epgshare01.online/epgshare01/epg_ripper_RU1.xml.gz
 https://containercinema.b-cdn.net/ant-8e114372e7/public/antenna-kino.xml.gz
 https://epgshare01.online/epgshare01/epg_ripper_ALL_SOURCES1.xml.gz
+https://iptvx.one/epg/epg.xml.gz
+http://epg.it999.ru/epg.xml.gz
