@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.10"
+VERSION="0.11"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -807,7 +807,7 @@ show_menu() {
       1) do_upgrade; return ;;
       2) update_playlist; return ;;
       3) do_setup; return ;;
-      4) find_sources; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
+      4) find_sources; return ;;     # после поиска скрипт завершается
       5) show_commands; printf '\n'; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
       6) do_uninstall; return ;;
       0|"") printf '\n'; return ;;

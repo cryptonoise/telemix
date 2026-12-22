@@ -1,0 +1,58 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: pip install pyflakes
+      - run: python -m pyflakes telemix.py tmx tests
+      - run: bash -n telemix.sh
+      - run: python -m unittest -v tests.test_telemix
+
+  installer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Установка и удаление на чистой машине
+        run: |
+          set -eux
+          # копия репозитория, где единственный источник — локальный тестовый сервер
+          git clone -q . /tmp/src
+          cd /tmp/src
+          git checkout -q -B main
+          echo "http://127.0.0.2:8766/list.m3u  trusted" > config/sources.txt
+          : > config/epg_sources.txt
+          printf '\nmin_channels_abs = 2\ndeep_wait = 6\n' >> config/telemix.conf
+          git -c user.name=ci -c user.email=ci@localhost commit -qam "ci sources"
+          sudo git config --global --add safe.directory /tmp/src
+          sudo git config --global --add safe.directory /tmp/src/.git
+          nohup python3 tests/mockserver.py > /tmp/mock.log 2>&1 &
+          sleep 2
+          sudo env TELEMIX_REPO_URL=file:///tmp/src TELEMIX_DOMAIN=tv.test.local bash telemix.sh --no-https --yes
+          for i in $(seq 1 60); do
+            curl -fsS -H "Host: tv.test.local" http://127.0.0.1/ | grep -q "live/pk" && break
+            sleep 5
+          done
+          curl -fsS -H "Host: tv.test.local" http://127.0.0.1/ | grep "live/pk"
+          telemix status
+          sudo bash telemix.sh --uninstall --yes
+          test ! -e /opt/telemix
+          test ! -e /usr/local/bin/telemix
