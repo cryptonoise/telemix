@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.7"
+VERSION="0.8"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -360,7 +360,7 @@ merge_config() {  # merge_config [файл со старыми md5 станда�
   local oldmd5="${1:-}" f cur new
   mkdir -p "$CONF_DIR" "$INSTALL_DIR/data" "$INSTALL_DIR/logs" "$WWW_DIR"; chmod 755 "$WWW_DIR"
   [ -e "$CONF_DIR/telemix.conf" ] || { cp "$REPO_DIR/config/telemix.conf" "$CONF_DIR/telemix.conf"; ok "Создан config/telemix.conf"; }
-  for f in sources.txt epg_sources.txt channels.conf rules.conf; do
+  for f in sources.txt epg_sources.txt channels.conf rules.conf categories.conf mama.conf; do
     cur="$CONF_DIR/$f"; new="$REPO_DIR/config/$f"
     if [ ! -e "$cur" ]; then cp "$new" "$cur"; ok "Создан config/$f"
     elif cmp -s "$cur" "$new"; then :
@@ -726,7 +726,7 @@ do_upgrade() {
   stage "Загрузка новой версии"
   local old_md5="$INSTALL_DIR/.old-defaults.md5" f
   : > "$old_md5"
-  for f in sources.txt epg_sources.txt channels.conf rules.conf; do
+  for f in sources.txt epg_sources.txt channels.conf rules.conf categories.conf mama.conf; do
     [ -f "$REPO_DIR/config/$f" ] && printf '%s  %s\n' "$(md5sum < "$REPO_DIR/config/$f" | cut -d' ' -f1)" "$f" >> "$old_md5"
   done
   fetch_code
@@ -758,7 +758,7 @@ apply_upgrade() {   # выполняется уже новой версией с
 
 # ---------------------------- обновление плейлиста из меню -------------------
 update_playlist() {  # то же, что telemix update: этапы, анимацию и время показывает сам telemix
-  [ -x "$BIN" ] || { warn "Команда telemix не найдена — выберите «Обновить программу»"; return 0; }
+  [ -x "$BIN" ] || { warn "Команда telemix не найдена — выберите «Обновить Telemix»"; return 0; }
   "$BIN" update </dev/null || warn "Обновление не удалось. Подробности: telemix status"
 }
 
@@ -794,8 +794,8 @@ show_menu() {
     if [ "$upd" = 1 ]; then printf '  Доступна:     %s%s%s  ← можно обновить\n' "$C_G" "$newest" "$C_N"
     else printf '  Версия:       последняя\n'; fi
     printf '\n'
-    if [ "$upd" = 1 ]; then printf '   %s1%s  Обновить программу до версии %s\n' "$C_B" "$C_N" "$newest"
-    else printf '   %s1%s  Обновить программу (скачать код заново)\n' "$C_B" "$C_N"; fi
+    if [ "$upd" = 1 ]; then printf '   %s1%s  Обновить Telemix до версии %s\n' "$C_B" "$C_N" "$newest"
+    else printf '   %s1%s  Обновить Telemix (скачать код заново)\n' "$C_B" "$C_N"; fi
     printf '   %s2%s  Обновить плейлист (то же, что telemix update)\n' "$C_B" "$C_N"
     printf '   %s3%s  Изменить настройки (домен, время обновления, «Для мамы», HTTPS)\n' "$C_B" "$C_N"
     printf '   %s4%s  Найти новые источники (поиск плейлистов на GitHub)\n' "$C_B" "$C_N"
@@ -805,7 +805,7 @@ show_menu() {
     choice="$(ask "Ваш выбор" "0")"
     case "$choice" in
       1) do_upgrade; return ;;
-      2) update_playlist; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
+      2) update_playlist; return ;;
       3) do_setup; return ;;
       4) find_sources; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
       5) show_commands; printf '\n'; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;

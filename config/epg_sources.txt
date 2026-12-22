@@ -19,3 +19,4 @@ http://epg.auratv.fun/EPG/xmltv.xml.gz
 https://iptvx.site/epg_lite.xml.gz
 http://topiptv.info/download/topiptv.xml.gz
 https://epgshare01.online/epgshare01/epg_ripper_RU1.xml.gz
+https://containercinema.b-cdn.net/ant-8e114372e7/public/antenna-kino.xml.gz

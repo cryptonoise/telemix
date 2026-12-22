@@ -14,6 +14,8 @@ https://ngrch.github.io/iptv/ru_full.m3u  trusted
 https://iptv-org.github.io/iptv/countries/ru.m3u  trusted
 https://loganettv.github.io/playlists/all.m3u  trusted
 https://raw.githubusercontent.com/Dimonovich/TV/Dimonovich/FREE/TV
+https://raw.githubusercontent.com/naggdd/iptv/main/ru.m3u  trusted
+https://raw.githubusercontent.com/blackbirdstudiorus/IPTVPlay/main/IPTVPlay.m3u
 
 # Дополнительные плейлисты
 https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru_smotrim.m3u  trusted

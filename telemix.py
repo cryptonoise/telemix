@@ -14,7 +14,7 @@ telemix.py — Telemix: сам собирает плейлист RU-канало
 Только стандартная библиотека Python 3.8+.
 """
 
-VERSION = "0.7"
+VERSION = "0.8"
 
 import argparse
 import configparser
@@ -437,7 +437,7 @@ def parse_m3u(text):
                     o.append("#EXTVLCOPT:http-user-agent=" + v)
                 elif k.lower() in ("referer", "referrer"):
                     o.append("#EXTVLCOPT:http-referrer=" + v)
-            if re.match(r"https?://", url, re.I):
+            if re.match(r"https?://", url, re.I) and not re.match(r"https?://(127\.0\.0\.1|localhost)", url, re.I):
                 e = dict(cur)
                 e["url"], e["opts"] = url, o
                 entries.append(e)
@@ -561,7 +561,42 @@ def load_canon():
                 log.warning("channels.conf: псевдоним '%s' повторяется (%s / %s)", k, cmap[k]["name"], sec)
                 continue
             cmap[k] = c
+    mama = read_list_file("mama.conf")
+    if mama:  # отдельный файл со списком «Для мамы» главнее пометок mom в channels.conf
+        for c in canon:
+            c["mom"] = 0
+        for i, name in enumerate(mama, 1):
+            k = norm_key(name)
+            c = cmap.get(k)
+            if not c:
+                c = {"name": name, "key": k, "group": "", "aliases": [], "priority": False, "mom": 0,
+                     "order": len(canon)}
+                canon.append(c)
+                cmap[k] = c
+            c["mom"] = i
     return canon, cmap
+
+
+def load_categories():
+    """config/categories.conf -> (точные названия {ключ: категория}, регулярки [(rx, категория)])."""
+    exact, rx = {}, []
+    group = None
+    for l in read_list_file("categories.conf"):
+        m = re.match(r"\[(.+)\]$", l)
+        if m:
+            group = m.group(1).strip()
+        elif group and l.startswith("~"):
+            try:
+                rx.append((re.compile(l[1:].strip() if l[1:2] != " " else l[1:], re.I), group))
+            except re.error as e:
+                log.warning("categories.conf: ошибка регулярки (%s): %s", e, l)
+        elif group:
+            exact.setdefault(norm_key(l), group)
+    return exact, rx
+
+
+# Служебные строки плейлистов-источников (реклама, «обновление от…», ссылки на Telegram) — не каналы.
+JUNK_RX = re.compile(r"^T\.ME/|Поддержи плейлист|^Обновление \d", re.I)
 
 
 def load_rules():
@@ -587,13 +622,14 @@ def load_rules():
                 rules[kind].append((re.compile(pat.strip(), re.I), val.strip()))
         except re.error as e:
             log.warning("rules.conf: ошибка регулярки (%s): %s", e, l)
+    rules["exclude"].append(JUNK_RX)
     return rules
 
 
 GROUP_ORDER = [
     "Федеральные", "Новости", "Кино", "Сериалы и мелодрамы", "Детективы", "Юмор", "Развлекательные", "Музыкальные",
     "Познавательные", "Документальные", "Наука и техника", "Кулинария и дом", "Путешествия", "Охота и рыбалка",
-    "Авто и мото", "Бизнес и финансы", "Здоровье", "Спортивные", "Игры и киберспорт", "Детские", "Культура",
+    "Релакс и природа 4K", "Авто и мото", "Бизнес и финансы", "Здоровье", "Спортивные", "Игры и киберспорт", "Детские", "Культура",
     "Ретро и ностальгия", "Религия", "Региональные", "Международные", "Телемагазины", "Радио", "Разное",
     "Эротика 18+"]
 
@@ -630,8 +666,8 @@ HEURISTICS = [
     ("Наука и техника", r"наука|science|(?<![\w])sci(?![\w])|техно|(?<![\w])tech|nasa|космос|space|научн|изобретен|робот"),
     ("Документальные", r"документал|documentary|(?<![\w])doc(?![\w])|history|истори|nat ?geo|national geographic|"
                        r"animal|животн|природ|nature|(?<![\w])wild|дикий|viasat|bbc earth|discovery|ocean|океан|архив"),
-    ("Кулинария и дом", r"кухн|кулинар|food|рецепт|(?<![\w])cook|гурме|шеф-?повар|дача|усадьб|садов|интерьер|ремонт|"
-                        r"мой дом|garden|ресторан|вкусн|еда(?![\w])"),
+    ("Кулинария и дом", r"кухн|кулинар|food|рецепт|(?<![\w])cook|гурме|шеф-?повар|(?<![\w])дач|усадьб|садов|интерьер|ремонт|"
+                        r"мой дом|garden|ресторан|вкусн|(?<![\w])еда(?![\w])"),
     ("Здоровье", r"здоров|health|медицин|doctor|(?<![\w])врач|красот|beauty|фитнес|fitness|йога|yoga|диет|wellness|"
                  r"relax|релакс|психолог"),
     ("Сериалы и мелодрамы", r"сериал|мелодрам|сваты|romance|любов|дорам|drama|мыльн|телероман"),
@@ -669,13 +705,29 @@ SRC_GROUP_MAP = [
 SRC_GROUP_MAP = [(re.compile(rx, re.I), g) for rx, g in SRC_GROUP_MAP]
 
 
+_CATS = None
+VOD_RX = re.compile(r"rtbcdn\.ru/hls-vod/", re.I)
+REGION_URL_RX = re.compile(r"/region/|rt-[a-z]+-[a-z]+-htlive|CH_R\d\d_|vgtrk/(?!0/)", re.I)
+
+
 def categorize(ch, rules):
+    global _CATS
     name = ch["name"]
     for rx, g in rules["group"]:
         if rx.search(name):
             return g
+    if _CATS is None:
+        _CATS = load_categories()
+    g = _CATS[0].get(norm_key(name))
+    if g:
+        return g
+    for rx, g in _CATS[1]:
+        if rx.search(name):
+            return g
     if ch.get("canon") and ch["canon"]["group"]:
         return ch["canon"]["group"]
+    if any(VOD_RX.search(s.get("url", "")) for s in ch["streams"]):
+        return "Релакс и природа 4K"   # зацикленные видео в 4K (пейзажи, животные), а не телеканалы
     if any(s.get("kind") == "audio" for s in ch["streams"]):
         return "Радио"
     if ZONE_RX.search(name):
@@ -687,6 +739,8 @@ def categorize(ch, rules):
         for rx, g in SRC_GROUP_MAP:
             if rx.search(sg):
                 return g
+    if any(REGION_URL_RX.search(s.get("url", "")) for s in ch["streams"]):
+        return "Региональные"
     return "Разное"
 
 
