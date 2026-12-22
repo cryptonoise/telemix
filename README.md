@@ -5,7 +5,6 @@
 ### Свой плейлист RU-каналов с программой передач
 
 <p>
-  <img alt="тесты" src="https://img.shields.io/github/actions/workflow/status/cryptonoise/telemix/tests.yml?style=for-the-badge&label=тесты">
   <img alt="версия" src="https://img.shields.io/badge/версия-0.11-2ea44f?style=for-the-badge">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.8+-3776AB?style=for-the-badge&logo=python&logoColor=white">
   <img alt="Nginx" src="https://img.shields.io/badge/Nginx-009639?style=for-the-badge&logo=nginx&logoColor=white">
