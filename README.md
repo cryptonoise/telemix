@@ -5,7 +5,7 @@
 ### Свой плейлист RU-каналов с программой передач
 
 <p>
-  <img alt="версия" src="https://img.shields.io/badge/версия-0.9-2ea44f?style=for-the-badge">
+  <img alt="версия" src="https://img.shields.io/badge/версия-0.10-2ea44f?style=for-the-badge">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.8+-3776AB?style=for-the-badge&logo=python&logoColor=white">
   <img alt="Nginx" src="https://img.shields.io/badge/Nginx-009639?style=for-the-badge&logo=nginx&logoColor=white">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-VPS-FCC624?style=for-the-badge&logo=linux&logoColor=black">
@@ -133,6 +133,7 @@ curl -fsSL https://raw.githubusercontent.com/cryptonoise/telemix/main/telemix.sh
 | 🇷🇺 **Только с русской озвучкой** | Таджикские, африканские, турецкие и прочие иностранные каналы не берутся. А вот Discovery, National Geographic и подобные — да, если это версия для России |
 | 🕒 **Без копий со сдвигом** | Отбрасываются только каналы с цифрой сдвига в названии: «Россия +1», «Россия -3». «Урал», «Калининград» и другие — это региональные каналы, они остаются |
 | 🖥 **HD важнее SD** | Если есть и HD, и обычный поток — выбирается HD |
+| 🔓 **Без DRM — в приоритете** | Если есть рабочий поток без метки DRM и с ней — берётся тот, что без метки, даже если качество ниже |
 | ♻️ **Без повторов** | «Первый», «Первый канал», «Первый канал HD» — это один канал, в списке он один |
 | 🔞 **Эротика — да, порно — нет** | Мягкая эротика с русскими названиями идёт в категорию «Эротика 18+». Порно фильтруется по названию и группе. Видео никто не просматривает, поэтому лишнее можно добавить в `rules.conf` |
 | 📏 **Разумный размер** | В плейлист попадает до 5000 каналов, и важные — всегда в первую очередь |

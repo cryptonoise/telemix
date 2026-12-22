@@ -14,7 +14,7 @@ telemix.py — Telemix: сам собирает плейлист RU-канало
 Только стандартная библиотека Python 3.8+.
 """
 
-VERSION = "0.9"
+VERSION = "0.10"
 
 import argparse
 import configparser
@@ -395,6 +395,14 @@ def http_get(url, timeout=60, max_bytes=50 * 1024 * 1024, ua=None):
 ATTR_RE = re.compile(r'([\w\-\.]+)="([^"]*)"')
 
 
+DRM_URL_RX = re.compile(r"[/?&._-]drm|widevine|clearkey|playready|fairplay", re.I)
+DRM_TEXT_RX = re.compile(r"(?<![a-zа-я])drm(?![a-z])", re.I)
+
+
+def is_drm(url, name="", group=""):
+    return bool(DRM_URL_RX.search(url) or DRM_TEXT_RX.search(name + " " + group))
+
+
 def parse_m3u(text):
     """Возвращает (заголовок-атрибуты, список записей)."""
     header, entries = {}, []
@@ -424,6 +432,9 @@ def parse_m3u(text):
         elif line.startswith("#EXTGRP:"):
             if cur is not None and not cur["group"]:
                 cur["group"] = line.split(":", 1)[1].strip()
+        elif line.startswith("#KODIPROP") and "license" in line.lower():
+            if cur is not None:
+                cur["drm"] = True
         elif line.startswith("#EXTVLCOPT:"):
             opts.append(line)
         elif line.startswith("#"):
@@ -447,7 +458,7 @@ def parse_m3u(text):
 
 
 QUALITY_RE = re.compile(
-    r"(?<![\w])(?:hd|fhd|uhd|sd|hq|4k|8k|1080[pi]?|720p?|576p?|480p?|360p?|240p?|orig|original)(?![\w])", re.I)
+    r"(?<![\w])(?:hd|fhd|uhd|sd|hq|4k|8k|1080[pi]?|720p?|576p?|480p?|360p?|240p?|orig|original|drm)(?![\w])", re.I)
 BRACKET_RE = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
 SHIFT_RE = re.compile(r"\+\s?(\d{1,2})(?!\d)")
 
@@ -902,6 +913,9 @@ def _check(url, opts, cfg, sample, r):
                 depth += 1
                 continue
             segs, enc = data
+            if re.search(r'#EXT-X-(?:SESSION-)?KEY:[^\n]*(?:SAMPLE-AES|widevine|streamingkeydelivery|edef8ba9|playready)',
+                         text, re.I):
+                r["drm"] = True
             if not segs:
                 raise Fail("нет сегментов")
             seg = segs[-2] if len(segs) >= 2 else segs[0]
@@ -1436,21 +1450,22 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
             if e["tvg_id"]:
                 ch["src_tvg"].add(e["tvg_id"])
             ch["cands"].append({"url": e["url"], "opts": e["opts"], "src": si, "hint": name_height_hint(name),
-                                "trusted": trusted, "need_lang": need_lang})
+                                "trusted": trusted, "need_lang": need_lang,
+                                "drm": bool(e.get("drm")) or is_drm(e["url"], e["name"], e["group"])})
             per_src[si]["unique"] += 1
     stats["merged"] = merge_loose(chans) + merge_regional(chans, canon_map)
     cap = cfg.i("max_candidates_per_channel")
     for key, ch in chans.items():
         # сначала надёжные источники, потом HD, потом порядок источников (sort устойчивый)
-        ch["cands"].sort(key=lambda c: (0 if c["trusted"] else 1, -c["hint"], c["src"]))
+        ch["cands"].sort(key=lambda c: (c["drm"], 0 if c["trusted"] else 1, -c["hint"], c["src"]))
         ch["cands"] = ch["cands"][:cap]
         have = set(c["url"] for c in ch["cands"])
         old = prev.get("channels", {}).get(key)
         if old:  # прошлые рабочие потоки проверяем первыми, даже если источник их временно потерял
             prior = [{"url": s["url"], "opts": s.get("opts", []), "src": s.get("src", -1), "hint": s.get("hint", 0),
-                      "trusted": True, "need_lang": False}
+                      "trusted": True, "need_lang": False, "drm": bool(s.get("drm")) or is_drm(s["url"])}
                      for s in old.get("streams", []) + old.get("retry", []) if s["url"] not in have]
-            ch["cands"] = prior + ch["cands"]
+            ch["cands"] = sorted(prior + ch["cands"], key=lambda c: c["drm"])   # прошлые DRM не лезут вперёд
     stats["trimmed"] = trim_channels(cfg, chans)
     return chans, stats, per_src
 
@@ -1461,7 +1476,8 @@ def quality_tier(h):
 
 def sort_streams(streams):
     """HD всегда выше SD; внутри одного качества — по общей оценке (скорость, задержка)."""
-    streams.sort(key=lambda s: (quality_tier(s.get("h") or s.get("hint") or 0), s["score"]), reverse=True)
+    streams.sort(key=lambda s: (not s.get("drm"), quality_tier(s.get("h") or s.get("hint") or 0), s["score"]),
+                 reverse=True)
 
 
 def finalize_channels(cfg, chans, results, rules, prev_urls):
@@ -1477,7 +1493,8 @@ def finalize_channels(cfg, chans, results, rules, prev_urls):
             if r["ok"]:
                 good.append({"url": c["url"], "opts": c["opts"], "src": c["src"], "res": r["res"], "h": r["h"],
                              "speed": r["speed"], "lat": r["lat"], "kind": r["kind"], "bw": r["bw"],
-                             "score": stream_score(r, c["hint"], c["url"]), "ts": r["ts"], "hint": c["hint"]})
+                             "score": stream_score(r, c["hint"], c["url"]), "ts": r["ts"], "hint": c["hint"],
+                             "drm": c["drm"] or bool(r.get("drm"))})
             elif prev_urls.get(c["url"], {}).get("ok_ts") and prev_urls[c["url"]].get("fail", 0) <= 3:
                 retry.append({"url": c["url"], "opts": c["opts"], "src": c["src"]})  # недавно работал — перепроверим
         if not good:
