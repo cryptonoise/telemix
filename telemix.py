@@ -14,7 +14,7 @@ telemix.py — Telemix: сам собирает плейлист RU-канало
 Только стандартная библиотека Python 3.8+.
 """
 
-VERSION = "0.8"
+VERSION = "0.9"
 
 import argparse
 import configparser
@@ -106,6 +106,7 @@ DEFAULTS = {
     "github_token": "",
     "finder_pages": "2",
     "finder_max_repos": "500",
+    "finder_max_epg": "25",
     "finder_queries": "iptv ru, iptv russia, russian iptv, ru tv m3u, плейлист, телеканалы",
     "m3usu_min_online": "50",
     "m3usu_max_channels": "1200",
@@ -596,7 +597,7 @@ def load_categories():
 
 
 # Служебные строки плейлистов-источников (реклама, «обновление от…», ссылки на Telegram) — не каналы.
-JUNK_RX = re.compile(r"^T\.ME/|Поддержи плейлист|^Обновление \d", re.I)
+JUNK_RX = re.compile(r"^T\.ME/|Поддержи плейлист|^Обновление \d|vitrina|витрина|^channel ?4(?!\d)", re.I)
 
 
 def load_rules():
@@ -694,7 +695,8 @@ SRC_GROUP_MAP = [
     (r"радио|radio", "Радио"), (r"познават|образоват|education", "Познавательные"),
     (r"документ|document", "Документальные"), (r"наука|science|техник", "Наука и техника"),
     (r"культур|culture", "Культура"), (r"регион|region|местн", "Региональные"),
-    (r"федерал|эфирн|общие|general|общероссий", "Федеральные"), (r"магазин|shop", "Телемагазины"),
+    # «Федеральные» по группе чужого плейлиста не назначаем: туда попадают только каналы из наших списков
+    (r"магазин|shop", "Телемагазины"),
     (r"религ|relig", "Религия"), (r"кулинар|food|cook", "Кулинария и дом"), (r"путешеств|travel", "Путешествия"),
     (r"охот|рыбал|hunt|fish", "Охота и рыбалка"), (r"авто|auto|motor", "Авто и мото"),
     (r"бизнес|business|finance", "Бизнес и финансы"), (r"здоров|health", "Здоровье"),
@@ -1222,12 +1224,20 @@ SOFT_EROTIC_RX = re.compile(r"playboy|русская ночь|ночной кл�
 NAME_RU_RX = re.compile(r"[\(\[]\s*(?:rus|russia|russian|ru|россия|рф|русский)\s*[\)\]]|(?<![\w])(?:russia|russian)(?![\w])", re.I)
 
 
+UA_I_RX = re.compile(r"[а-яё]i|i[а-яё]", re.I)   # «ДнiпроTV»: латинская i внутри русского слова — это украинское
+FOREIGN_CITY_RX = re.compile(r"(?<![\w])(?:ош(?![\w])|бишкек|жалал|ыссык|нарын(?![\w])|талас(?![\w])|душанбе|худжанд|ташкент|"
+                             r"самарканд|астана|алматы|шымкент|киев|київ|дніпро|днiпро|днипро|львів|львов|одесс|харьков|запорож|"
+                             r"минск|гомел|кишин[её]в|тбилиси|ереван|баку(?![\w]))", re.I)
+
+
 def ru_verdict(e, trusted, canon_hit):
     """Есть ли у канала русская озвучка? 'ok' — да, 'maybe' — похоже на мировой бренд (надо проверить дорожку), 'no' — нет."""
     name = e["name"]
     if canon_hit:
         return "ok"
-    if any(c in FOREIGN_CYR for c in name.lower()):
+    if any(c in FOREIGN_CYR for c in name.lower()) or UA_I_RX.search(name) or FOREIGN_CITY_RX.search(name):
+        return "no"
+    if re.search(r"saima", e.get("group", ""), re.I):
         return "no"
     tid = e.get("tvg_id", "")
     m = re.search(r"\.([a-z]{2})(?:@|$)", tid)
@@ -1307,6 +1317,56 @@ def merge_loose(chans):
     return merged
 
 
+CITY_RX = re.compile(r"(?<![\w])(?:калининград|kaliningrad|санкт-петербург|петербург|спб|самара|саратов|казань|уфа|пермь|"
+                     r"тюмень|омск|томск|новосибирск|екатеринбург|челябинск|красноярск|иркутск|хабаровск|владивосток|"
+                     r"краснодар|ростов-на-дону|ростов|воронеж|ярославль|нижний новгород|волгоград|астрахань|сочи|"
+                     r"ставрополь|тверь|тула|рязань|курск|липецк|тамбов|пенза|псков|мурманск|архангельск|вологда|киров|"
+                     r"ижевск|чебоксары|брянск|смоленск|калуга|кострома|иваново|курган|барнаул|кемерово|сургут|якутск)"
+                     r"(?![\w])", re.I)
+GENERIC_BASES = {"вести", "новости", "россия", "москва", "гтрк", "канал", "news", "спорт", "кино", "первый", "регион",
+                 "губерния", "город", "область"}
+
+
+def regional_base(name):
+    """«Каскад», «Каскад Калининград», «Каскад 24», «Каскад ТВ» -> («каскад», «Каскад»)."""
+    text = CITY_RX.sub(" ", clean_name(name))
+    text = re.sub(r"[\s\-–]+(?:24|тв|tv)$", "", re.sub(r"\s+", " ", text).strip(" -–|."), flags=re.I)
+    return norm_key(text) if text else "", text
+
+
+def merge_regional(chans, canon_map):
+    """Склеивает дубли региональных каналов. Известные каналы (channels.conf) не трогает: «Россия 24» ≠ «Россия»."""
+    region = re.compile(REGIONS, re.I)
+    groups = defaultdict(list)
+    for k, ch in chans.items():
+        if ch["canon"] or not ch["names"]:
+            continue
+        base, text = regional_base(ch["names"].most_common(1)[0][0])
+        if len(base) >= 4 and base not in GENERIC_BASES and base not in canon_map:
+            groups[base].append((k, text))
+    merged = 0
+    for base, members in groups.items():
+        if len(members) < 2:
+            continue
+        hay = " ".join(n for k, _ in members for n in list(chans[k]["names"]) + list(chans[k]["src_groups"]))
+        if not region.search(hay):   # без признаков региональности похожие названия не объединяем
+            continue
+        members.sort(key=lambda m: (m[0] != base, -len(chans[m[0]]["cands"])))
+        main = chans[members[0][0]]
+        display = members[0][1]
+        for k, _ in members[1:]:
+            ch = chans.pop(k)
+            have = set(c["url"] for c in main["cands"])
+            main["cands"] += [c for c in ch["cands"] if c["url"] not in have]
+            main["names"].update(ch["names"])
+            main["src_groups"] |= ch["src_groups"]
+            main["src_tvg"] |= ch["src_tvg"]   # программа найдётся по любому из вариантов
+            main["logo"] = main["logo"] or ch["logo"]
+            merged += 1
+        main["names"][display] += 10 ** 6      # показываем короткое название
+    return merged
+
+
 def trim_channels(cfg, chans):
     """Если каналов слишком много — оставляем самые важные и надёжные (до max_check_channels)."""
     limit = cfg.i("max_check_channels")
@@ -1378,7 +1438,7 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
             ch["cands"].append({"url": e["url"], "opts": e["opts"], "src": si, "hint": name_height_hint(name),
                                 "trusted": trusted, "need_lang": need_lang})
             per_src[si]["unique"] += 1
-    stats["merged"] = merge_loose(chans)
+    stats["merged"] = merge_loose(chans) + merge_regional(chans, canon_map)
     cap = cfg.i("max_candidates_per_channel")
     for key, ch in chans.items():
         # сначала надёжные источники, потом HD, потом порядок источников (sort устойчивый)
@@ -2239,6 +2299,145 @@ def search_candidates(gh, cfg, targets, since, sp):
     return repos, notes
 
 
+def epg_key(url):
+    p = urlsplit(url)
+    return (p.netloc.lower() + p.path).rstrip("/")
+
+
+def epg_coverage(cfg, url, by_name, by_id):
+    """Скачивает XMLTV и возвращает каналы, для которых там есть ещё не закончившиеся передачи."""
+    fd, tmp = tempfile.mkstemp(prefix="epg-find-")
+    os.close(fd)
+    got, idmap, root = set(), {}, None
+    now = time.strftime("%Y%m%d%H%M%S")
+    try:
+        download_epg(url, cfg, tmp)
+        with open(tmp, "rb") as f:
+            magic = f.read(2)
+        with (gzip.open(tmp, "rb") if magic == b"\x1f\x8b" else open(tmp, "rb")) as f:
+            try:
+                for ev, el in ET.iterparse(f, events=("start", "end")):
+                    if root is None:
+                        root = el
+                    if ev != "end" or el.tag not in ("channel", "programme"):
+                        continue
+                    if el.tag == "channel":
+                        cid = el.get("id") or ""
+                        keys = set(by_id.get(cid, ()))
+                        for dn in el.findall("display-name"):
+                            nk = norm_key(dn.text or "")
+                            keys.update(by_name.get(nk) or by_name.get(loose_key(nk)) or ())
+                        if keys:
+                            idmap[cid] = keys
+                    elif (el.get("stop") or el.get("start") or "")[:14] >= now:
+                        got |= idmap.get(el.get("channel") or "", set())
+                    root.clear()
+            except (ET.ParseError, EOFError, zlib.error):
+                pass
+    finally:
+        os.unlink(tmp)
+    return got
+
+
+def find_epg(cfg, gh, candidates, targets):
+    """Проверяет найденные ссылки на программу передач и выводит те, что закрывают каналы без программы."""
+    state = load_json(STATE_FILE, {})
+    by_name, by_id = defaultdict(set), defaultdict(set)
+    names, lack = {}, set()
+    for k, c in state.get("channels", {}).items():
+        names[k] = c["name"]
+        for mk in c.get("match_keys", [k]):
+            by_name[mk].add(k)
+            by_name[loose_key(mk)].add(k)
+        for tid in c.get("src_tvg", []):
+            by_id[tid].add(k)
+        if not c.get("tvg_id"):
+            lack.add(k)
+    for c in targets:
+        names.setdefault(c["key"], c["name"])
+        for mk in [c["key"]] + [norm_key(a) for a in c["aliases"]]:
+            by_name[mk].add(c["key"])
+        if not state.get("channels"):
+            lack.add(c["key"])
+    ui.banner("Telemix — поиск программы передач")
+    if not lack:
+        print("\n  У всех каналов программа уже есть — искать нечего.\n")
+        return 0
+    print("\n  Каналов без программы: %d\n" % len(lack))
+    known = set(epg_key(safe_url(u)) for u in read_list_file("epg_sources.txt"))
+    results, notes, tried = [], [], 0
+    try:
+        with ui.spin("Ищу ссылки на программу передач") as sp:
+            if gh.token:
+                try:
+                    for ext in ("m3u", "m3u8"):
+                        items = gh.get("/search/code", {"q": '"url-tvg" extension:%s' % ext, "per_page": 30,
+                                                        "sort": "indexed"}).get("items", [])
+                        for n, it in enumerate(items, 1):
+                            sp.set("Читаю заголовки плейлистов .%s: %d из %d" % (ext, n, len(items)))
+                            try:
+                                head = http_get(safe_url(it["html_url"]), 20, max_bytes=4096).decode("utf-8", "replace")
+                            except Exception:
+                                continue
+                            attrs = parse_m3u(head)[0]
+                            for a in ("url-tvg", "x-tvg-url"):
+                                for u in attrs.get(a, "").split(","):
+                                    candidates.setdefault(u.strip(), None)
+                except RateLimited as e:
+                    notes.append(str(e))
+            todo, seen = [], set(known)
+            for u in candidates:
+                if re.match(r"https?://", u) and epg_key(safe_url(u)) not in seen:
+                    seen.add(epg_key(safe_url(u)))
+                    todo.append(safe_url(u))
+            todo = todo[:cfg.i("finder_max_epg")]
+            sp.done_text("Новых ссылок на программу: %d" % len(todo))
+        with ui.spin("Проверяю программы передач") as sp:
+            covered = set()
+            for u in todo:
+                if covered >= lack:
+                    break
+                tried += 1
+                sp.set("Программа %d из %d: %s · закрыто каналов %d из %d" % (tried, len(todo), short_url(u)[:30],
+                                                                            len(covered), len(lack)))
+                try:
+                    got = epg_coverage(cfg, u, by_name, by_id)
+                except Exception as e:
+                    log.info("EPG %s: %s", u, err_str(e))
+                    continue
+                if got & lack:
+                    results.append({"url": u, "gain": got & lack, "total": len(got)})
+                    covered |= got & lack
+            sp.done_text("Проверено программ: %d, полезных: %d" % (tried, len(results)))
+    except KeyboardInterrupt:
+        sys.stdout.write("\033[?25h\n")
+        print("  Поиск остановлен — показываю то, что успел найти.")
+    for n in dict.fromkeys(notes):
+        ui.item(n, "warn")
+    ordered, have = [], set()
+    while results:
+        best = max(results, key=lambda r: (len(r["gain"] - have), r["total"]))
+        results.remove(best)
+        if best["gain"] - have:
+            ordered.append(best)
+            have |= best["gain"]
+    if not ordered:
+        print("\n  Новых программ для каналов без неё не нашлось.\n")
+        return 0
+    print("\n%s▸ Программа найдётся ещё для %d каналов%s" % (ui.H, len(have), ui.N))
+    for i, r in enumerate(ordered, 1):
+        sample = sorted(names[k] for k in r["gain"])
+        print("  %d. +%d: %s%s" % (i, len(sample), ", ".join(sample[:6]), "…" if len(sample) > 6 else ""))
+    block = "\n".join(r["url"] for r in ordered)
+    print("\n%s▸ Добавьте в %s%s\n%s\n%s\n%s" % (ui.H, os.path.join(CONF_DIR, "epg_sources.txt"), ui.N, "─" * 58,
+                                            block, "─" * 58))
+    try:
+        atomic_write(os.path.join(DATA_DIR, "finder_epg_last.txt"), block + "\n")
+    except OSError:
+        pass
+    return 0
+
+
 def cmd_find_sources(cfg):
     canon, cmap = load_canon()
     targets = sorted([c for c in canon if c.get("mom")], key=lambda c: c["mom"])
@@ -2265,6 +2464,7 @@ def cmd_find_sources(cfg):
     since_month = (now - timedelta(days=30)).strftime("%Y-%m-%d")
     found, covered, cache, notes = [], {}, {}, []
     seen_repos, files_done = 0, 0
+    epg_cands, stopped = {}, False
     want = set(c["key"] for c in targets)
 
     def missing():
@@ -2296,6 +2496,10 @@ def cmd_find_sources(cfg):
                             tree = gh.get("/repos/%s/git/trees/%s" % (full, quote(info["branch"], safe="")),
                                           {"recursive": 1})
                             paths = finder_files(tree.get("tree", []))
+                            for x in tree.get("tree", []):
+                                if x.get("type") == "blob" and re.search(
+                                        r"(epg|xmltv|guide)[^/]*\.xml(\.gz)?$", x["path"], re.I):
+                                    epg_cands.setdefault(raw_url(full, info["branch"], x["path"]), None)
                         except RateLimited as e:
                             notes.append(str(e))
                             break
@@ -2312,7 +2516,11 @@ def cmd_find_sources(cfg):
                             continue
                         files_done += 1
                         hits, per_ch = {}, Counter()
-                        for e in parse_playlist(data.decode("utf-8", "replace"))[1]:
+                        header, entries = parse_playlist(data.decode("utf-8", "replace"))
+                        for a in ("url-tvg", "x-tvg-url"):
+                            for u in header.get(a, "").split(","):
+                                epg_cands.setdefault(u.strip(), None)
+                        for e in entries:
                             c = cmap.get(norm_key(e["name"]))
                             if c and c["key"] in want and not TIMESHIFT_RX.search(e["name"]) and per_ch[c["key"]] < 3:
                                 per_ch[c["key"]] += 1
@@ -2333,7 +2541,11 @@ def cmd_find_sources(cfg):
     except KeyboardInterrupt:
         sys.stdout.write("\033[?25h\n")
         print("  Поиск остановлен — показываю то, что успел найти.")
-    return finder_report(targets, found, covered, notes, gh.token)
+        stopped = True
+    code = finder_report(targets, found, covered, notes, gh.token)
+    if not stopped:  # Ctrl+C — остановить всё; иначе следом ищем программу передач
+        code = find_epg(cfg, gh, epg_cands, targets) or code
+    return code
 
 
 def finder_report(targets, found, covered, notes, token):

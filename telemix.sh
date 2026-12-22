@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.8"
+VERSION="0.9"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -798,7 +798,7 @@ show_menu() {
     else printf '   %s1%s  Обновить Telemix (скачать код заново)\n' "$C_B" "$C_N"; fi
     printf '   %s2%s  Обновить плейлист\n' "$C_B" "$C_N"
     printf '   %s3%s  Изменить настройки (домен, время обновления, «Для мамы», HTTPS)\n' "$C_B" "$C_N"
-    printf '   %s4%s  Найти новые источники (поиск плейлистов на GitHub)\n' "$C_B" "$C_N"
+    printf '   %s4%s  Найти новые источники (плейлисты и программа передач на GitHub)\n' "$C_B" "$C_N"
     printf '   %s5%s  Служебные команды\n' "$C_B" "$C_N"
     printf '   %s6%s  Откатиться — удалить всё, что создал установщик\n' "$C_B" "$C_N"
     printf '   %s0%s  Выход\n\n' "$C_B" "$C_N"
