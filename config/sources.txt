@@ -16,6 +16,18 @@ https://loganettv.github.io/playlists/all.m3u  trusted
 https://raw.githubusercontent.com/Dimonovich/TV/Dimonovich/FREE/TV
 https://raw.githubusercontent.com/naggdd/iptv/main/ru.m3u  trusted
 https://raw.githubusercontent.com/blackbirdstudiorus/IPTVPlay/main/IPTVPlay.m3u
+https://raw.githubusercontent.com/camolenick/My_IPTV/main/IPTV_Sources/Test2.m3u8
+https://raw.githubusercontent.com/Dimonovich/TV/Dimonovich/FREE/.m3u
+https://raw.githubusercontent.com/TomichekTV/Tomichek/main/2.m3u8
+https://raw.githubusercontent.com/Phoenix89S/IpTV_playlist_2026Ru/main/wink_playlist.m3u8
+https://raw.githubusercontent.com/JekaLich/smtk/main/tv.smtk.m3u
+https://raw.githubusercontent.com/bugsfreeweb/LiveTVCollector/main/BugsfreeStreams/Output/StreamLinks-RU.m3u
+https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru_zabava.m3u
+https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru_televizor24.m3u
+https://raw.githubusercontent.com/slava-67/TV/IPTV/vpn.m3u
+https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru.m3u
+https://raw.githubusercontent.com/camolenick/My_IPTV/main/IPTV_Sources/Test1.m3u8
+https://raw.githubusercontent.com/uzzirulzz-cyber/ebuzz/main/playlists/playlist_russia.m3u8
 
 # Дополнительные плейлисты
 https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru_smotrim.m3u  trusted
