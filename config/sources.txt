@@ -26,7 +26,6 @@ https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru_zabava.m3u
 https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru_televizor24.m3u
 https://raw.githubusercontent.com/slava-67/TV/IPTV/vpn.m3u
 https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru.m3u
-https://raw.githubusercontent.com/camolenick/My_IPTV/main/IPTV_Sources/Test1.m3u8
 https://raw.githubusercontent.com/uzzirulzz-cyber/ebuzz/main/playlists/playlist_russia.m3u8
 
 # Дополнительные плейлисты
@@ -42,7 +41,6 @@ https://raw.githubusercontent.com/slawa99-prog/sv-iptv/main/harvest-candidates-2
 https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/playlist%284%29.m3u8
 https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/list-1.m3u
 https://raw.githubusercontent.com/ItxSlade/JustAPlaylist/main/tv.m3u8
-https://raw.githubusercontent.com/ItxSlade/JustAPlaylist/main/test.m3u8
 https://raw.githubusercontent.com/Phoenix89S/Mir-IpTV-Ru-/main/Mir_iptv_stable.m3u
 https://raw.githubusercontent.com/slawa99-prog/sv-iptv/main/tv.m3u
 https://raw.githubusercontent.com/slawa99-prog/sv-iptv/main/cloud.m3u
