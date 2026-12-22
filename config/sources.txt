@@ -35,7 +35,6 @@ https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_russia.
 https://raw.githubusercontent.com/Boryn78/Lite_IPTV/main/Lite_IPTV.m3u
 https://raw.githubusercontent.com/denxvofficial/IPTV/main/iptv.m3u
 https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/playlist_clean.m3u
-https://raw.githubusercontent.com/Phoenix89S/Mir-IpTV-Ru-/main/Super_RTRS_2026.m3u
 https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/playlist%283%29.m3u8
 https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/playlist%284%29.m3u8
 https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/list-1.m3u
