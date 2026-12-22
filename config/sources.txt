@@ -55,7 +55,6 @@ https://raw.githubusercontent.com/Viktor792-S/iptv-de-ru-TV/main/Deutsch_Russisc
 https://raw.githubusercontent.com/Viktor792-S/iptv-de-ru-TV/main/Deutsch_Russisch_IBO_optimiert.m3u
 https://raw.githubusercontent.com/ntvampire/IPTV/main/index.m3u
 https://raw.githubusercontent.com/dvinokurov80/iptv-russia-spb/main/playlist.m3u
-https://raw.githubusercontent.com/slawa99-prog/sv-iptv/main/harvest-candidates-2026-11-17-03.m3u
 
 # Региональные
 https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/k%C3%B6nig.m3u  trusted
