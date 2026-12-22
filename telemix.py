@@ -14,11 +14,12 @@ telemix.py — Telemix: сам собирает плейлист RU-канало
 Только стандартная библиотека Python 3.8+.
 """
 
-VERSION = "0.6"
+VERSION = "0.7"
 
 import argparse
 import configparser
 import fcntl
+import getpass
 import gzip
 import io
 import json
@@ -36,13 +37,14 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 import zlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from html import unescape as html_unescape
 from xml.sax.saxutils import escape as xml_escape
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from logging.handlers import RotatingFileHandler
-from urllib.parse import urljoin, urlparse
+from urllib.error import HTTPError
+from urllib.parse import quote, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 from urllib.request import HTTPSHandler, Request, build_opener, urlopen
 
 # ----------------------------------------------------------------------------
@@ -101,6 +103,10 @@ DEFAULTS = {
     "epg_enabled": "yes",
     "epg_days": "7",
     "epg_max_mb": "400",
+    "github_token": "",
+    "finder_pages": "2",
+    "finder_max_repos": "500",
+    "finder_queries": "iptv ru, iptv russia, russian iptv, ru tv m3u, плейлист, телеканалы",
     "m3usu_min_online": "50",
     "m3usu_max_channels": "1200",
     "m3usu_skip": r"веб-?камер|webcam|камер|zarub|со всего мира|азербайджан|казахстан|узбекистан|молдов|украин|"
@@ -113,7 +119,7 @@ class Cfg:
 
     def __init__(self):
         self.path = conf_path("telemix.conf")
-        self.p = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#",))
+        self.p = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#",), strict=False)
         try:
             self.p.read(self.path, encoding="utf-8")
         except configparser.Error as e:
@@ -294,6 +300,8 @@ def spin_line(ui_, i, text, elapsed, started=None):
 
 
 def write_progress(text):
+    if not getattr(ui, "track", True):
+        return
     try:
         atomic_write(PROGRESS_FILE, "%d\n%s" % (ui.started or time.time(), text))
     except OSError:
@@ -594,7 +602,8 @@ REGIONS = (r"гтрк|регион|област|калининград|пете�
            r"иркутск|хабаровск|владивосток|ярослав|тульск|рязан|курск|белгород|липецк|тамбов|пенз|оренбург|ульянов|"
            r"волгоград|астрахан|дагестан|чечн|ингуш|осети|кавказ|крым|севастопол|сахалин|камчат|мурманск|"
            r"архангельск|вологод|карели|псков|смолен|брянск|калуг|тверск|владимирск|костром|иванов|удмурт|мордов|"
-           r"пермь|пермск|курган|томск|кемеров|алтай|бурят|якут|ямал|ханты")
+           r"пермь|пермск|курган|томск|кемеров|алтай|бурят|якут|ямал|ханты|"
+           r"каскад|запад[ .]?тв|светлогорск|зеленоградск|балтийск|черняховск|гусев|янтарн|пионерск")
 
 # Порядок важен: первое совпадение выигрывает (по названию канала).
 HEURISTICS = [
@@ -965,6 +974,31 @@ def ffprobe_resolution(url, opts, cfg):
 # ----------------------------------------------------------------------------
 # Сбор источников и построение каналов
 # ----------------------------------------------------------------------------
+def safe_url(u):
+    """Ссылку вида github.com/…/blob/… превращает в raw и кодирует нелатинские имена файлов."""
+    u = re.sub(r"^https?://github\.com/([^/]+)/([^/]+)/(?:blob|raw)/", r"https://raw.githubusercontent.com/\1/\2/", u)
+    p = urlsplit(u)
+    safe = "/:?&=%+@~,;!$'()*-._[]"
+    return urlunsplit((p.scheme, p.netloc, quote(p.path, safe=safe), quote(p.query, safe=safe), ""))
+
+
+def parse_playlist(text):
+    """M3U или простой список «Название,ссылка» (так часто выкладывают .txt)."""
+    if "#EXTINF" in text or "#EXTM3U" in text[:200]:
+        return parse_m3u(text)
+    entries, group = [], ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.endswith(",#genre#"):
+            group = line[:-8]
+            continue
+        m = re.match(r"^([^,#<{]{1,80}),\s*(https?://[^\s#$]+)", line)
+        if m:
+            entries.append({"name": m.group(1).strip(), "tvg_name": "", "tvg_id": "", "logo": "", "group": group,
+                            "lang": "", "country": "", "url": m.group(2), "opts": []})
+    return {}, entries
+
+
 def short_url(u):
     p = urlparse(u)
     tail = p.path.strip("/").split("/")
@@ -1052,7 +1086,7 @@ def expand_sources(cfg, lines):
                 notes.append("m3u.su: пропущен (%s)" % err_str(e))
         else:
             tok = l.split()
-            urls.append({"url": tok[0], "trusted": "trusted" in [t.lower() for t in tok[1:]]})
+            urls.append({"url": safe_url(tok[0]), "trusted": "trusted" in [t.lower() for t in tok[1:]]})
     seen, out = set(), []
     for u in urls:
         if u["url"] not in seen:
@@ -1068,7 +1102,7 @@ def fetch_sources(cfg, specs):
             data = http_get(u, 60, ua=cfg.s("user_agent"))
             if data[:2] == b"\x1f\x8b":
                 data = gzip.decompress(data)
-            header, entries = parse_m3u(data.decode("utf-8", "replace"))
+            header, entries = parse_playlist(data.decode("utf-8", "replace"))
             if not entries:
                 return {"url": u, "ok": False, "err": "нет каналов (не M3U?)", "entries": [], "epg": [], "trusted": False}
             epg = [x.strip() for k in ("url-tvg", "x-tvg-url") for x in header.get(k, "").split(",") if x.strip()]
@@ -2037,6 +2071,259 @@ def follow_update():
 
 
 # ----------------------------------------------------------------------------
+# Поиск новых источников на GitHub (запускается вручную из меню установщика)
+# Цель: найти свежие плейлисты, где работают каналы из категории «Для мамы».
+# ----------------------------------------------------------------------------
+class RateLimited(Exception):
+    pass
+
+
+class GitHub:
+    def __init__(self, token):
+        self.token = token
+
+    def get(self, path, params=None):
+        url = "https://api.github.com" + path + ("?" + urlencode(params) if params else "")
+        hdrs = {"User-Agent": "telemix", "Accept": "application/vnd.github+json"}
+        if self.token:
+            hdrs["Authorization"] = "Bearer " + self.token
+        for attempt in (1, 2, 3):
+            try:
+                with urlopen(Request(url, headers=hdrs), timeout=30) as r:
+                    return json.loads(r.read().decode("utf-8", "replace"))
+            except HTTPError as e:
+                if e.code not in (403, 429):
+                    raise
+                retry = e.headers.get("Retry-After")
+                left = e.headers.get("X-RateLimit-Remaining")
+                reset = int(e.headers.get("X-RateLimit-Reset") or 0)
+                wait = int(retry) if retry else (max(reset - time.time(), 0) + 2 if left == "0" else 30)
+                if attempt < 3 and wait <= 75:
+                    time.sleep(wait)
+                    continue
+                raise RateLimited("лимит запросов GitHub (ждать ещё %d мин)" % (wait // 60 + 1))
+
+
+def token_file():
+    return os.path.join(CONF_DIR, "github_token")
+
+
+def get_token(cfg):
+    t = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not t:
+        try:
+            t = open(token_file(), encoding="utf-8").read().strip()
+        except OSError:
+            t = ""
+    return t or cfg.s("github_token")
+
+
+def finder_files(tree):
+    """Из дерева репозитория берёт похожие на плейлисты файлы: сначала «русские» и лежащие ближе к корню."""
+    files = [x for x in tree if x.get("type") == "blob" and x["path"].lower().endswith((".m3u", ".m3u8", ".txt"))
+             and 200 < (x.get("size") or 0) < 8 * 1024 * 1024
+             and not re.search(r"(^|/)(node_modules|\.git|readme|requirements|license|log)", x["path"], re.I)]
+    hint = re.compile(r"ru|rus|росс|russia|iptv|tv|тв|kino|кино|play|list", re.I)
+    files.sort(key=lambda x: (x["path"].count("/"), 0 if hint.search(x["path"]) else 1, x["path"].lower().endswith(".txt")))
+    return [x["path"] for x in files[:12]]
+
+
+def raw_url(repo, branch, path):
+    return "https://raw.githubusercontent.com/%s/%s/%s" % (repo, quote(branch), quote(path))
+
+
+RU_REPO_RX = re.compile(r"(?<![a-z])(?:ru|rus)(?![a-z])|russia|росс|рус|телеканал|плейлист|калининград", re.I)
+
+
+def search_candidates(gh, cfg, targets, since, sp):
+    """Репозитории, обновлявшиеся после since: поиск по запросам и (с токеном) по названиям каналов внутри файлов."""
+    repos, notes = {}, []
+
+    def add(full, pushed, branch, desc=""):
+        return repos.setdefault(full, {"pushed": pushed, "branch": branch, "files": [], "hits": 0,
+                                       "ru": bool(RU_REPO_RX.search(full + " " + (desc or "")))})
+
+    try:
+        for q in [q.strip() for q in cfg.s("finder_queries").split(",") if q.strip()]:
+            for page in range(1, cfg.i("finder_pages") + 1):
+                sp.set("Ищу репозитории: «%s» (найдено %d)" % (q, len(repos)))
+                items = gh.get("/search/repositories", {"q": "%s pushed:>=%s" % (q, since), "sort": "updated",
+                                                        "order": "desc", "per_page": 50, "page": page}).get("items", [])
+                for it in items:
+                    if it.get("size") and not it.get("archived"):
+                        add(it["full_name"], it["pushed_at"], it["default_branch"], it.get("description"))
+                if len(items) < 50:
+                    break
+        if gh.token:  # поиск по содержимому файлов доступен только с токеном
+            # берём только «говорящие» названия: «Мир» или «Звезда» дали бы тысячи случайных совпадений
+            names = [c["name"].split(".")[0] for c in targets if len(c["name"]) >= 8]
+            names = [n for n in names if n != "Первый канал"]
+            old = set()
+            for name in names:
+                for ext in ("m3u", "m3u8"):
+                    sp.set("Ищу «%s» внутри файлов .%s (репозиториев %d)" % (name, ext, len(repos)))
+                    res = gh.get("/search/code", {"q": '"%s" extension:%s' % (name, ext), "per_page": 40,
+                                                  "sort": "indexed"})
+                    for it in res.get("items", []):
+                        full, path = it["repository"]["full_name"], it["path"]
+                        if full in old or re.search(r"radio|радио", full + "/" + path, re.I):
+                            continue
+                        info = repos.get(full)
+                        if info is None:
+                            meta = gh.get("/repos/" + full)
+                            if meta.get("pushed_at", "") < since:
+                                old.add(full)
+                                continue
+                            info = add(full, meta["pushed_at"], meta["default_branch"], meta.get("description"))
+                        if path not in info["files"]:
+                            info["files"].append(path)
+                            info["hits"] += 1
+    except RateLimited as e:
+        notes.append(str(e))
+    except Exception as e:
+        notes.append("поиск GitHub: %s" % err_str(e))
+    return repos, notes
+
+
+def cmd_find_sources(cfg):
+    canon, cmap = load_canon()
+    targets = sorted([c for c in canon if c.get("mom")], key=lambda c: c["mom"])
+    if not targets:
+        print("В config/channels.conf нет каналов с пометкой mom — искать нечего.")
+        return 1
+    ui.track = False
+    ui.banner("Telemix — поиск новых источников")
+    print("\n  Ищу свежие плейлисты на GitHub с каналами из категории «Для мамы»: %d шт." % len(targets))
+    print("  Сначала обновлённые за неделю, потом за месяц. Остановить и увидеть найденное: Ctrl+C.\n")
+    token = get_token(cfg)
+    if not token and sys.stdin.isatty():
+        print("  Без токена GitHub позволяет проверить лишь около 50 репозиториев в час и не ищет внутри файлов.")
+        print("  Токен без каких-либо прав создаётся на github.com → Settings → Developer settings → Tokens.")
+        token = getpass.getpass("  Вставьте токен (не отображается; Enter — искать без него): ").strip()
+        if token:
+            os.makedirs(CONF_DIR, exist_ok=True)
+            atomic_write(token_file(), token + "\n", mode=0o600)
+            print("  Токен сохранён в %s (читать может только root).\n" % token_file())
+    gh = GitHub(token)
+    known = set(safe_url(l.split()[0]) for l in read_list_file("sources.txt") if l.startswith("http"))
+    now = datetime.now(timezone.utc)
+    since_week = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+    since_month = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+    found, covered, cache, notes = [], {}, {}, []
+    seen_repos, files_done = 0, 0
+    want = set(c["key"] for c in targets)
+
+    def missing():
+        return [c for c in targets if c["key"] not in covered]
+
+    try:
+        with ui.spin("Ищу репозитории, обновлённые за последний месяц") as sp:
+            repos, more = search_candidates(gh, cfg, targets, since_month, sp)
+            notes += more
+            sp.done_text("Найдено репозиториев за месяц: %d" % len(repos))
+        for label, part in (("за неделю", {k: v for k, v in repos.items() if v["pushed"] >= since_week}),
+                            ("за месяц", {k: v for k, v in repos.items() if v["pushed"] < since_week})):
+            if not missing() or seen_repos >= cfg.i("finder_max_repos"):
+                break
+            # сначала с совпадениями внутри файлов, затем RU-репозитории; внутри группы — свежие выше
+            order = sorted(part.items(), key=lambda kv: kv[1]["pushed"], reverse=True)
+            order.sort(key=lambda kv: (0 if kv[1]["hits"] else 1 if kv[1]["ru"] else 2))
+            with ui.spin("Проверяю плейлисты, обновлённые %s" % label) as sp:
+                for full, info in order:
+                    if not missing() or seen_repos >= cfg.i("finder_max_repos"):
+                        break
+                    seen_repos += 1
+                    status = "Репозиторий %d: %s · каналов найдено %d из %d" % (seen_repos, full[:34], len(covered),
+                                                                           len(targets))
+                    sp.set(status)
+                    paths = info["files"]
+                    if not paths:
+                        try:
+                            tree = gh.get("/repos/%s/git/trees/%s" % (full, quote(info["branch"], safe="")),
+                                          {"recursive": 1})
+                            paths = finder_files(tree.get("tree", []))
+                        except RateLimited as e:
+                            notes.append(str(e))
+                            break
+                        except Exception:
+                            continue
+                    for path in paths[:12]:
+                        url = raw_url(full, info["branch"], path)
+                        if url in known:
+                            continue
+                        known.add(url)
+                        try:
+                            data = http_get(url, 30, max_bytes=8 * 1024 * 1024, ua=cfg.s("user_agent"))
+                        except Exception:
+                            continue
+                        files_done += 1
+                        hits, per_ch = {}, Counter()
+                        for e in parse_playlist(data.decode("utf-8", "replace"))[1]:
+                            c = cmap.get(norm_key(e["name"]))
+                            if c and c["key"] in want and not TIMESHIFT_RX.search(e["name"]) and per_ch[c["key"]] < 3:
+                                per_ch[c["key"]] += 1
+                                hits[e["url"]] = (c, e["opts"])
+                        if not hits:
+                            continue
+                        new = [(u, o) for u, (c, o) in hits.items() if u not in cache]
+                        for u, r in check_all(new, cfg, cfg.i("sample_bytes"), "finder").items():
+                            cache[u] = r["ok"]
+                        good = set(c["key"] for u, (c, _) in hits.items() if cache.get(u))
+                        if good:
+                            found.append({"url": url, "keys": good, "pushed": info["pushed"][:10]})
+                            for k in good:
+                                covered[k] = covered.get(k, 0) + 1
+                sp.done_text("Проверено репозиториев: %d, плейлистов: %d" % (seen_repos, files_done))
+            if any("лимит" in n for n in notes):
+                break
+    except KeyboardInterrupt:
+        sys.stdout.write("\033[?25h\n")
+        print("  Поиск остановлен — показываю то, что успел найти.")
+    return finder_report(targets, found, covered, notes, gh.token)
+
+
+def finder_report(targets, found, covered, notes, token):
+    for n in dict.fromkeys(notes):
+        ui.item(n, "warn")
+    print("\n%s▸ Каналы «Для мамы»%s" % (ui.H, ui.N))
+    for c in targets:
+        if c["key"] in covered:
+            print("  %s✔%s %s — рабочих источников: %d" % (ui.G, ui.N, c["name"], covered[c["key"]]))
+        else:
+            print("  %s✘%s %s — не найден" % (ui.R, ui.N, c["name"]))
+    if not found:
+        print("\n  Новых рабочих источников не нашлось.%s\n" % ("" if token else " С токеном GitHub поиск глубже."))
+        return 0
+    # сначала те, что дают больше всего ещё не закрытых каналов
+    left, ordered, have = list(found), [], set()
+    while left and len(ordered) < 20:
+        best = max(left, key=lambda f: (len(f["keys"] - have), len(f["keys"]), f["pushed"]))
+        left.remove(best)
+        ordered.append(best)
+        have |= best["keys"]
+    names = {c["key"]: c["name"] for c in targets}
+    total, got, need = set(covered), set(), 0
+    for need, f in enumerate(ordered, 1):
+        got |= f["keys"]
+        if got >= total:
+            break
+    ui.item("Чтобы закрыть все найденные каналы, достаточно первых %d ссылок; остальные — запас" % need, "info")
+    print("\n%s▸ Где что найдено%s" % (ui.H, ui.N))
+    for i, f in enumerate(ordered, 1):
+        print("  %d. обновлён %s: %s" % (i, f["pushed"], ", ".join(names[k] for k in names if k in f["keys"])))
+    block = "\n".join(f["url"] for f in ordered)
+    print("\n%s▸ Добавьте в %s%s\n%s\n%s\n%s" % (ui.H, os.path.join(CONF_DIR, "sources.txt"), ui.N, "─" * 58, block,
+                                            "─" * 58))
+    out = os.path.join(DATA_DIR, "finder_last.txt")
+    try:
+        atomic_write(out, block + "\n")
+        print("  Этот список сохранён и в %s\n" % out)
+    except OSError:
+        pass
+    return 0
+
+
+# ----------------------------------------------------------------------------
 # Расписание: один раз в сутки (systemd timer или cron)
 # ----------------------------------------------------------------------------
 def apply_timers(cfg):
@@ -2126,6 +2413,9 @@ def hidden_command(argv):
         ok = load_json(STATE_FILE, {}).get("last_ok")
         if ok:
             print("%s, каналов %d, заняло %s" % (ok["ts"][:16], ok["channels"], human_dur(ok.get("duration", 0))))
+    elif cmd == "_find-sources":
+        setup_logging(console=False)
+        return cmd_find_sources(cfg)
     elif cmd == "_apply-timers":
         print(apply_timers(cfg))
     else:

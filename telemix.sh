@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.6"
+VERSION="0.7"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -762,6 +762,17 @@ update_playlist() {  # то же, что telemix update: этапы, анима�
   "$BIN" update </dev/null || warn "Обновление не удалось. Подробности: telemix status"
 }
 
+# ---------------------------- поиск новых источников -------------------------
+# Только ручной запуск из меню уже установленного Telemix; при установке не выполняется.
+find_sources() {
+  [ -f "$REPO_DIR/telemix.py" ] && grep -q '_find-sources' "$REPO_DIR/telemix.py" || {
+    warn "в установленной версии поиска ещё нет — сначала обновите программу (пункт 1)"; return 0; }
+  trap : INT        # Ctrl+C останавливает только поиск, а не меню
+  if [ "$HAVE_TTY" = 1 ]; then tx _find-sources <&3 || warn "поиск завершился с ошибкой"
+  else tx _find-sources || warn "поиск завершился с ошибкой"; fi
+  trap on_signal INT
+}
+
 # ---------------------------- меню повторного запуска ------------------------
 show_menu() {
   local remote newest="$VERSION" upd=0 choice last
@@ -787,16 +798,18 @@ show_menu() {
     else printf '   %s1%s  Обновить программу (скачать код заново)\n' "$C_B" "$C_N"; fi
     printf '   %s2%s  Обновить плейлист (то же, что telemix update)\n' "$C_B" "$C_N"
     printf '   %s3%s  Изменить настройки (домен, время обновления, «Для мамы», HTTPS)\n' "$C_B" "$C_N"
-    printf '   %s4%s  Служебные команды\n' "$C_B" "$C_N"
-    printf '   %s5%s  Откатиться — удалить всё, что создал установщик\n' "$C_B" "$C_N"
+    printf '   %s4%s  Найти новые источники (поиск плейлистов на GitHub)\n' "$C_B" "$C_N"
+    printf '   %s5%s  Служебные команды\n' "$C_B" "$C_N"
+    printf '   %s6%s  Откатиться — удалить всё, что создал установщик\n' "$C_B" "$C_N"
     printf '   %s0%s  Выход\n\n' "$C_B" "$C_N"
     choice="$(ask "Ваш выбор" "0")"
     case "$choice" in
       1) do_upgrade; return ;;
       2) update_playlist; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
       3) do_setup; return ;;
-      4) show_commands; printf '\n'; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
-      5) do_uninstall; return ;;
+      4) find_sources; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
+      5) show_commands; printf '\n'; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
+      6) do_uninstall; return ;;
       0|"") printf '\n'; return ;;
       *) warn "Нет такого пункта: $choice" ;;
     esac
