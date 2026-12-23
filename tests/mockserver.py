@@ -38,6 +38,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "list.m3u":
             text = "#EXTM3U\n" + "".join("#EXTINF:-1,%s\n%s/%s/index.m3u8\n" % (n, base, p) for n, p in CHANNELS)
             return self.reply(text.encode(), "audio/x-mpegurl")
+        if path == "list2.m3u":   # источник, из которого пропали почти все каналы
+            text = "#EXTM3U\n#EXTINF:-1,Первый канал\n%s/live/pk/index.m3u8\n" % base
+            return self.reply(text.encode(), "audio/x-mpegurl")
         if path.endswith("index.m3u8"):
             kind = path.split("/")[0]
             seq = 100 if kind in ("frozen", "short") else int(time.time() / 2)

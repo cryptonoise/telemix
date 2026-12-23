@@ -77,7 +77,7 @@ def parse_m3u(text):
 
 
 QUALITY_RE = re.compile(
-    r"(?<![\w])(?:hd|fhd|uhd|sd|hq|4k|8k|1080[pi]?|720p?|576p?|480p?|360p?|240p?|orig|original|drm)(?![\w])", re.I)
+    r"(?<![\w])(?:hd|fhd|uhd|sd|hq|4k|8k|1080[pi]?|720p?|576p?|480p?|360p?|240p?|orig|original|drm|\d{3,4}\s?[xх×*]\s?\d{3,4})(?![\w])", re.I)
 
 
 BRACKET_RE = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
@@ -231,7 +231,7 @@ def load_categories():
 
 
 # Служебные строки плейлистов-источников (реклама, «обновление от…», ссылки на Telegram) — не каналы.
-JUNK_RX = re.compile(r"^T\.ME/|Поддержи плейлист|^Обновление \d|vitrina|витрина|^channel ?4(?!\d)", re.I)
+JUNK_RX = re.compile(r"^T\.ME/|Поддержи плейлист|^Обновление \d|vitrina|витрина|^channel ?4(?!\d)|(?-i:(?<![A-Za-z])UA(?![A-Za-z]))|[іїєґ]|україн|разработчик|обнови(ть|те)?(?![а-яё])|обновлени|масон ?(тв|tv)|kinomix юрич(?!\s*2)", re.I)
 
 
 def load_rules():
@@ -357,10 +357,40 @@ VOD_RX = re.compile(r"rtbcdn\.ru/hls-vod/", re.I)
 REGION_URL_RX = re.compile(r"/region/|rt-[a-z]+-[a-z]+-htlive|CH_R\d\d_|vgtrk/(?!0/)", re.I)
 
 
+FILM_URL_RX = re.compile(r"\.(mp4|mkv|avi|mov)(\?|$)", re.I)
+YEAR_RX = re.compile(r"[\(\[](19[3-9]\d|20[0-4]\d)[\)\]]")   # «Название фильма (2024)»
+RELAX_RX = re.compile(r"релакс|природ|пейзаж|камин|аквариум|океан|животн|закат|красот|птиц|relax|nature|landscape|"
+                      r"animals|ambient|(?<![\w])[48]k(?![\w])|60 ?fps", re.I)
+
+
+def bad_name(name):
+    """Не канал: мусорная надпись, название без единой буквы (кроме «360») или фильм с годом."""
+    if JUNK_RX.search(name) or YEAR_RX.search(name):
+        return True
+    return not re.search(r"[A-Za-zА-Яа-яЁё]", name) and not name.strip().startswith("360")
+
+
+def is_film(name, url):
+    """Плейлист-фильм или запись вместо прямого эфира: файл видео либо VOD, не похожий на «релакс»."""
+    return bool(FILM_URL_RX.search(url) or (VOD_RX.search(url) and not RELAX_RX.search(name)))
+
+
+# Точные поправки категорий (главнее categories.conf и channels.conf, но слабее ваших правил в rules.conf)
+OVERRIDES = [(g, re.compile(rx, re.I)) for g, rx in (
+    ("Кулинария и дом", r"аппетитн"),
+    ("Детские", r"^мама$|k?srlson|губка боб|спанч ?боб|утиные истории|симпсон|супер ?крылья|том и джерри|"
+                r"ч[её]рный плащ|щенячий патруль|рик и морти"),
+    ("Юмор", r"vf юмор"),
+)]
+
+
 def categorize(ch, rules):
     global _CATS
     name = ch["name"]
     for rx, g in rules["group"]:
+        if rx.search(name):
+            return g
+    for g, rx in OVERRIDES:
         if rx.search(name):
             return g
     if _CATS is None:

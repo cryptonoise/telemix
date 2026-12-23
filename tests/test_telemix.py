@@ -14,6 +14,7 @@ os.environ.setdefault("TELEMIX_HOME", tempfile.mkdtemp(prefix="telemix-test-"))
 sys.path.insert(0, ROOT)
 
 from tmx import channels, health, playlist  # noqa: E402
+from tmx.base import Cfg  # noqa: E402
 from tests import mockserver  # noqa: E402
 
 
@@ -45,6 +46,55 @@ class Names(unittest.TestCase):
     def test_drm_mark(self):
         self.assertTrue(playlist.is_drm("http://a/x.m3u8?drmreq=1"))
         self.assertFalse(playlist.is_drm("http://a/x.m3u8?token=9drmQ"))
+
+
+class Filters(unittest.TestCase):
+    def test_bad_names(self):
+        for name in ("Канал UA", "Перший український", "Написать разработчику", "Обновить плейлист", "Масон ТВ",
+                     "★★★ ---", "Какое-то кино (2026)", "Kinomix Юрич"):
+            self.assertTrue(playlist.bad_name(name), name)
+        for name in ("Kinomix Юрич 2", "360", "2x2", "Кухня ТВ"):
+            self.assertFalse(playlist.bad_name(name), name)
+
+    def test_resolution_in_name_is_duplicate(self):
+        self.assertEqual(playlist.norm_key("Домашний 720x576"), playlist.norm_key("Домашний"))
+
+    def test_films(self):
+        vod = "https://river.rtbcdn.ru/hls-vod/x.m3u8"
+        self.assertTrue(playlist.is_film("Брат", vod))
+        self.assertTrue(playlist.is_film("Кино", "http://a/film.mp4"))
+        self.assertFalse(playlist.is_film("Греция 4K природа", vod))
+
+    def test_categories(self):
+        rules = playlist.load_rules()
+        for name, group in (("Аппетитный", "Кулинария и дом"), ("Мама", "Детские"), ("Рик и Морти", "Детские"),
+                            ("Ksrlson TV Губка Боб", "Детские"), ("VF Юмор 18+", "Юмор")):
+            ch = {"name": name, "canon": None, "src_groups": [], "streams": [], "names": {name: 1}}
+            self.assertEqual(playlist.categorize(ch, rules), group, name)
+
+
+class Scanner(unittest.TestCase):
+    """Поиск источников без сети: поддельные GitHub и скачивание."""
+
+    def test_scan_and_full_list(self):
+        from tmx import finder
+        m3u = "#EXTM3U url-tvg=\"http://e/g.xml.gz\"\n#EXTINF:-1,Первый канал\nhttp://s/1\n#EXTINF:-1,Мёртвый\nhttp://s/dead\n"
+        old_get, old_check = finder.http_get, finder.check_all
+        finder.http_get = lambda url, *a, **k: m3u.encode()
+        finder.check_all = lambda items, *a, **k: {u: {"ok": "dead" not in u} for u, _ in items}
+
+        class Spin:
+            def set(self, text):
+                pass
+        try:
+            repos = {"a/b": {"pushed": "2026-01-01", "branch": "main", "files": ["x.m3u"], "hits": 1, "ru": True}}
+            scanned = {}
+            found, epg, stats = finder.scan_repos(Cfg(), None, repos, {}, set(), 5, Spin(), scanned)
+            self.assertEqual(len(found), 1)
+            self.assertIn("http://e/g.xml.gz", epg)
+            self.assertEqual(finder.scan_repos(Cfg(), None, repos, {}, set(), 5, Spin(), scanned)[2]["repos"], 0)
+        finally:
+            finder.http_get, finder.check_all = old_get, old_check
 
 
 class Health(unittest.TestCase):
@@ -129,6 +179,25 @@ class Update(unittest.TestCase):
                 self.assertIn(good, text)
             for bad in ("frozen/r1", "frozen/ntv", "stub/a", "stub/b", "stub/c", "short/m"):
                 self.assertNotIn(bad, text)
+
+            # ночь вторая: источник потерял каналы, но их потоки живы — они остаются
+            def checked():
+                with open(os.path.join(home, "data", "state.json"), encoding="utf-8") as f:
+                    return json.load(f)["summary"]["checked"]
+
+            first = checked()
+            with open(os.path.join(home, "config", "sources.txt"), "w") as f:
+                f.write(base + "/list2.m3u  trusted\n")
+            with open(os.path.join(home, "config", "telemix.conf"), "a", encoding="utf-8") as f:
+                f.write("\nfinder_daily = no\n")
+            run = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "update", "--nightly"], env=env,
+                                 capture_output=True, text=True, timeout=240)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            with open(os.path.join(www, "playlist_full.m3u"), encoding="utf-8") as f:
+                text = f.read()
+            for good in ("live/pk", "live/r1b", "live/kar", "live/p5", "live/ren"):
+                self.assertIn(good, text)
+            self.assertLess(checked(), first)
         finally:
             srv.shutdown()
             srv.server_close()

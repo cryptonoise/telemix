@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from .base import (Busy, Cfg, DATA_DIR, DEFAULTS, LOG_FILE, Lock, PROGRESS_FILE, STATE_FILE, VERSION, atomic_write, human_dur, load_json, log, save_json, set_conf_key, setup_logging, short_url, spin_line, ui, valid_time, write_progress)
+from .base import (err_str, Busy, Cfg, DATA_DIR, DEFAULTS, LOG_FILE, Lock, PROGRESS_FILE, STATE_FILE, VERSION, atomic_write, human_dur, load_json, log, save_json, set_conf_key, setup_logging, short_url, spin_line, ui, valid_time, write_progress)
 from .playlist import load_canon, load_rules, read_list_file
 from .stream import check_all
 from .sources import expand_sources, fetch_sources
@@ -17,7 +17,7 @@ from .channels import (apply_ffprobe, build_channels, finalize_channels, limit_c
                        verify_languages)
 from .epg import build_epg
 from .publish import (add_history, make_summary, mom_channels, publish_flow, refresh_public_texts, status_text, update_url_stats)
-from .finder import cmd_find_sources
+from .finder import cmd_find_sources, nightly_search, token_file
 
 
 # ----------------------------------------------------------------------------
@@ -33,8 +33,15 @@ def cmd_update(cfg, args):
     write_progress("Начинаю обновление")
     ui.banner("Telemix %s — обновление" % VERSION)
     try:
+        if args.nightly and cfg.b("finder_daily") and state.get("channels"):
+            ui.stage(0, "Поиск новых источников")
+            try:
+                nightly_search(cfg, state)
+            except Exception as e:    # поиск не должен мешать обновлению плейлиста
+                log.error("ночной поиск: %s", e, exc_info=True)
+                ui.item("Поиск не удался: %s" % err_str(e), "warn")
         ui.stage(1, "Источники плейлистов")
-        lines = read_list_file("sources.txt")
+        lines = read_list_file("sources.txt") + read_list_file("sources_found.txt")
         if not lines:
             raise RuntimeError("в config/sources.txt нет источников")
         with ui.spin("Ищу плейлисты (в том числе на m3u.su)") as sp:
@@ -66,15 +73,21 @@ def cmd_update(cfg, args):
         ui.stage(2, "Проверка потоков")
         results = {}
         with ui.spin("Проверяю потоки") as sp:
-            wave1 = {}
+            known = state.get("urls", {}) if state.get("channels") else {}
+            plan = {}
             for ch in chans.values():
-                for c in ch["cands"][:w1]:
-                    wave1[c["url"]] = c["opts"]
+                if known:   # ночное обновление: прежние потоки + ссылки, которых раньше не видели
+                    now_ = [c for c in ch["cands"] if c.get("prior") or c["url"] not in known]
+                    later = [c for c in ch["cands"] if not (c.get("prior") or c["url"] not in known)]
+                else:       # первая сборка: проверяем всё, начиная с лучших
+                    now_, later = ch["cands"][:w1], ch["cands"][w1:]
+                plan[ch["key"]] = (now_, later)
+            wave1 = {c["url"]: c["opts"] for now_, _ in plan.values() for c in now_}
             results.update(check_all(list(wave1.items()), cfg, cfg.i("sample_bytes"), "Проверяю потоки", sp))
             want, wave2 = min(2, cfg.i("max_streams_per_channel")), {}
-            for ch in chans.values():
-                if sum(1 for c in ch["cands"][:w1] if results.get(c["url"], {}).get("ok")) < want:
-                    for c in ch["cands"][w1:]:
+            for now_, later in plan.values():
+                if sum(1 for c in now_ if results.get(c["url"], {}).get("ok")) < want:
+                    for c in later:      # рабочих не хватает — ищем замену и среди ранее проверенных
                         wave2[c["url"]] = c["opts"]
             if wave2:
                 results.update(check_all(list(wave2.items()), cfg, cfg.i("sample_bytes"), "Ищу запасные потоки", sp))
@@ -84,6 +97,10 @@ def cmd_update(cfg, args):
         if lang_bad:
             ui.item("Без русской озвучки отброшено потоков: %d" % lang_bad, "info")
         update_url_stats(state, results)
+        for ch in chans.values():    # непроверенные, но всё ещё встречающиеся ссылки не забываем
+            for c in ch["cands"]:
+                if c["url"] in state["urls"]:
+                    state["urls"][c["url"]]["seen"] = int(time.time())
         for si in range(len(src_results)):
             per_src[si]["good"] = per_src[si]["bad"] = 0
         for ch in chans.values():
@@ -227,11 +244,11 @@ def apply_timers(cfg):
     has_systemd = os.path.isdir("/run/systemd/system") and shutil.which("systemctl")
     if not has_systemd:
         atomic_write("/etc/cron.d/telemix", "# Создано Telemix — меняется командой: telemix time\n"
-                     "%d %d * * * root /usr/local/bin/telemix update >> %s 2>&1\n" % (mm, hh, LOG_FILE))
+                     "%d %d * * * root /usr/local/bin/telemix update --nightly >> %s 2>&1\n" % (mm, hh, LOG_FILE))
         return "cron: каждый день в %02d:%02d" % (hh, mm)
     atomic_write("/etc/systemd/system/telemix-update.service", (
         "[Unit]\nDescription=Telemix: ежедневное обновление\nAfter=network-online.target\n"
-        "Wants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/telemix update\n"
+        "Wants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/telemix update --nightly\n"
         "Nice=10\nTimeoutStartSec=8h\n"))
     atomic_write("/etc/systemd/system/telemix-update.timer", (
         "[Unit]\nDescription=Telemix: обновление каждый день в %02d:%02d\n\n[Timer]\n"
@@ -279,6 +296,11 @@ def cmd_status(cfg, args):
             ui.out("  %s✘%s%s" % (ui.R, ui.N, l[1:]))
         else:
             ui.out("  " + l if l else "")
+    key = token_file()
+    line = "Ключ GitHub: %s (%s)" % (key, "сохранён" if os.path.exists(key) else "не задан")
+    ui.out("\n  " + line)
+    if not ui.tty:
+        print(line)
     if cfg.base_url:
         ui.out("\n  Ссылка для плеера: %s%s%s\n" % (ui.B, cfg.base_url, ui.N))
     if not ui.tty:
@@ -326,6 +348,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", metavar="команда")
     p = sub.add_parser("update", help="обновить каналы и программу передач прямо сейчас")
     p.add_argument("--no-epg", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--nightly", action="store_true", help=argparse.SUPPRESS)
     sub.add_parser("status", help="состояние, когда было последнее обновление и когда будет следующее")
     p = sub.add_parser("time", help="изменить время ежедневного обновления (по умолчанию 03:00)")
     p.add_argument("value", nargs="?", help="например 04:30")

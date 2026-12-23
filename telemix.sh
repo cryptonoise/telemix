@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.13"
+VERSION="0.14"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -766,6 +766,23 @@ update_playlist() {  # то же, что telemix update: этапы, анима�
 
 # ---------------------------- поиск новых источников -------------------------
 # Только ручной запуск из меню уже установленного Telemix; при установке не выполняется.
+update_sources() {   # свежие списки из репозитория; прежние файлы сохраняются рядом как .bak
+  local files="sources.txt epg_sources.txt" f tmp
+  [ "$(cfg_get mom_category)" = no ] || files="$files mama.conf"
+  spin "Скачиваю списки с GitHub" git -C "$REPO_DIR" fetch --depth 1 -q origin "$REPO_BRANCH" || return 0
+  for f in $files; do
+    tmp="$(mktemp)"
+    if ! git -C "$REPO_DIR" show "FETCH_HEAD:config/$f" > "$tmp" 2>/dev/null; then rm -f "$tmp"; warn "в репозитории нет config/$f"; continue; fi
+    if cmp -s "$tmp" "$CONF_DIR/$f"; then info "$f — без изменений"
+    else
+      [ -f "$CONF_DIR/$f" ] && cp "$CONF_DIR/$f" "$CONF_DIR/$f.bak"
+      cp "$tmp" "$CONF_DIR/$f"; ok "$f обновлён (прежний — $f.bak)"
+    fi
+    rm -f "$tmp"
+  done
+  info "Изменения подхватит ближайшее обновление плейлиста (пункт 2 или ночью)."
+}
+
 find_sources() {
   [ -f "$REPO_DIR/telemix.py" ] && grep -q '_find-sources' "$REPO_DIR/telemix.py" || {
     warn "в установленной версии поиска ещё нет — сначала обновите программу (пункт 1)"; return 0; }
@@ -796,22 +813,23 @@ show_menu() {
     if [ "$upd" = 1 ]; then printf '  Доступна:     %s%s%s  ← можно обновить\n' "$C_G" "$newest" "$C_N"
     else printf '  Версия:       последняя\n'; fi
     printf '\n'
-    if [ "$upd" = 1 ]; then printf '   %s1%s  Обновить Telemix до версии %s\n' "$C_B" "$C_N" "$newest"
-    else printf '   %s1%s  Обновить Telemix (скачать код заново)\n' "$C_B" "$C_N"; fi
+    [ "$upd" = 1 ] && printf '   %s1%s  Обновить Telemix до версии %s\n' "$C_B" "$C_N" "$newest"
     printf '   %s2%s  Обновить плейлист\n' "$C_B" "$C_N"
-    printf '   %s3%s  Изменить настройки (домен, время обновления, «Для мамы», HTTPS)\n' "$C_B" "$C_N"
-    printf '   %s4%s  Найти новые источники (плейлисты и программа передач на GitHub)\n' "$C_B" "$C_N"
-    printf '   %s5%s  Служебные команды\n' "$C_B" "$C_N"
-    printf '   %s6%s  Откатиться — удалить всё, что создал установщик\n' "$C_B" "$C_N"
+    printf '   %s3%s  Обновить источники (списки плейлистов, программ и «Для мамы» из репозитория)\n' "$C_B" "$C_N"
+    printf '   %s4%s  Найти новые источники\n' "$C_B" "$C_N"
+    printf '   %s5%s  Изменить настройки (домен, время, «Для мамы», HTTPS)\n' "$C_B" "$C_N"
+    printf '   %s6%s  Служебные команды\n' "$C_B" "$C_N"
+    printf '   %s7%s  Удалить всё, что создал скрипт\n' "$C_B" "$C_N"
     printf '   %s0%s  Выход\n\n' "$C_B" "$C_N"
     choice="$(ask "Ваш выбор" "0")"
     case "$choice" in
-      1) do_upgrade; return ;;
+      1) if [ "$upd" = 1 ]; then do_upgrade; return; else warn "Обновления нет: у вас последняя версия"; fi ;;
       2) update_playlist; return ;;
-      3) do_setup; return ;;
+      3) update_sources; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
       4) find_sources; return ;;     # после поиска скрипт завершается
-      5) show_commands; printf '\n'; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
-      6) do_uninstall; return ;;
+      5) do_setup; return ;;
+      6) show_commands; printf '\n'; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
+      7) do_uninstall; return ;;
       0|"") printf '\n'; return ;;
       *) warn "Нет такого пункта: $choice" ;;
     esac

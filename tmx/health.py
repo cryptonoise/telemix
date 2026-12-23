@@ -15,7 +15,7 @@ import os
 import threading
 
 from .base import log, pmap
-from .playlist import VOD_RX
+from .playlist import RELAX_RX, VOD_RX
 from .stream import hdrs_from_opts, hls_parse, open_url, read_limited
 
 # ------------------------------- сроки токенов ------------------------------
@@ -203,8 +203,8 @@ def deep_check(cfg, chans, spin=None):
     for (ch, _, s), a, b, (digest, static) in zip(todo, first, second, probes):
         if not b:
             continue
-        if b["end"] and b["total"] < 600:
-            bad[s["url"]] = "stub"          # «эфир», который заканчивается через пару минут
+        if b["end"] and not RELAX_RX.search(ch.get("name", "")):
+            bad[s["url"]] = "stub"          # у эфира нет конца: это фильм или заглушка
         elif digest and len(same[digest]) >= 3:
             bad[s["url"]] = "stub"          # одно и то же видео на трёх и более разных каналах
         elif a and not b["end"] and 0 < b["target"] * 2.5 <= cfg.f("deep_wait") and (a["seq"], a["segs"]) == (b["seq"], b["segs"]):

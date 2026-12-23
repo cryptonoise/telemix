@@ -8,7 +8,7 @@ from collections import defaultdict
 
 from .base import log, pmap
 from .health import EXPIRED, EXPIRING, token_state
-from .playlist import REGIONS, clean_name, is_drm, loose_key, name_height_hint, norm_key
+from .playlist import REGIONS, bad_name, clean_name, is_film, is_drm, loose_key, name_height_hint, norm_key
 from .stream import ffprobe_resolution, hdrs_from_opts, stream_score
 
 
@@ -169,6 +169,8 @@ def merge_loose(chans):
                 continue
             have = set(c["url"] for c in main["cands"])
             main["cands"] += [c for c in ch["cands"] if c["url"] not in have]
+            main.setdefault("prior", []).extend(ch.get("prior", []))
+            main["had"] = main.get("had") or ch.get("had")
             main["names"].update(ch["names"])
             main["src_groups"] |= ch["src_groups"]
             main["src_tvg"] |= ch["src_tvg"]
@@ -221,6 +223,8 @@ def merge_regional(chans, canon_map):
             ch = chans.pop(k)
             have = set(c["url"] for c in main["cands"])
             main["cands"] += [c for c in ch["cands"] if c["url"] not in have]
+            main.setdefault("prior", []).extend(ch.get("prior", []))
+            main["had"] = main.get("had") or ch.get("had")
             main["names"].update(ch["names"])
             main["src_groups"] |= ch["src_groups"]
             main["src_tvg"] |= ch["src_tvg"]   # программа найдётся по любому из вариантов
@@ -238,7 +242,7 @@ def trim_channels(cfg, chans):
 
     def rank(ch):
         c = ch["canon"]
-        return (0 if c and c["priority"] else 1 if c else 2, -sum(1 for x in ch["cands"] if x.get("trusted")),
+        return (0 if ch.get("had") else 1, 0 if c and c["priority"] else 1 if c else 2, -sum(1 for x in ch["cands"] if x.get("trusted")),
                 -len(set(x["src"] for x in ch["cands"])), ch["key"])
 
     keep = sorted(chans.values(), key=rank)[:limit]
@@ -283,6 +287,9 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
                     stats["foreign"] += 1
                     continue
                 need_lang = v == "maybe"
+            if bad_name(name) or is_film(name, e["url"]):
+                stats["junk"] += 1
+                continue
             if e["url"] in seen:
                 stats["dups"] += 1
                 continue
@@ -302,19 +309,36 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
                                 "trusted": trusted, "need_lang": need_lang,
                                 "drm": bool(e.get("drm")) or is_drm(e["url"], e["name"], e["group"])})
             per_src[si]["unique"] += 1
+    for key, old in prev.get("channels", {}).items():
+        name = old.get("name", "")
+        groups = old.get("src_groups", [])
+        if not name or bad_name(name) or any(rx.search(name) for rx in rules["exclude"]):
+            continue
+        k = norm_key(name)
+        ce = canon_map.get(k)
+        new_key = ce["key"] if ce else k
+        ch = chans.get(new_key) or chans.get(key)
+        if ch is None:
+            ch = chans[new_key] = {"key": new_key, "names": Counter({name: 1}), "src_groups": set(groups), "logo": old.get("logo", ""),
+                                   "src_tvg": set(old.get("src_tvg", [])), "cands": [], "canon": ce}
+        ch["had"] = True
+        for n, st in enumerate(old.get("streams", []) + old.get("retry", [])):
+            url = st["url"]
+            if is_film(name, url):
+                continue
+            ch.setdefault("prior", []).append({
+                "url": url, "opts": st.get("opts", []), "src": -1, "hint": st.get("hint", 0), "trusted": True,
+                "need_lang": False, "drm": bool(st.get("drm")) or is_drm(url), "prior": True, "primary": n == 0})
     stats["merged"] = merge_loose(chans) + merge_regional(chans, canon_map)
     cap = cfg.i("max_candidates_per_channel")
     for key, ch in chans.items():
         # сначала надёжные источники, потом HD, потом порядок источников (sort устойчивый)
         ch["cands"].sort(key=lambda c: (token_state(c["url"]) == EXPIRED, c["drm"], 0 if c["trusted"] else 1, -c["hint"], c["src"]))
         ch["cands"] = ch["cands"][:cap]
-        have = set(c["url"] for c in ch["cands"])
-        old = prev.get("channels", {}).get(key)
-        if old:  # прошлые рабочие потоки проверяем первыми, даже если источник их временно потерял
-            prior = [{"url": s["url"], "opts": s.get("opts", []), "src": s.get("src", -1), "hint": s.get("hint", 0),
-                      "trusted": True, "need_lang": False, "drm": bool(s.get("drm")) or is_drm(s["url"])}
-                     for s in old.get("streams", []) + old.get("retry", []) if s["url"] not in have]
-            ch["cands"] = sorted(prior + ch["cands"], key=lambda c: c["drm"])   # прошлые DRM не лезут вперёд
+        prior = ch.pop("prior", [])   # прошлые рабочие потоки — первыми в очереди на проверку
+        if prior:
+            old_urls = set(c["url"] for c in prior)
+            ch["cands"] = sorted(prior + [c for c in ch["cands"] if c["url"] not in old_urls], key=lambda c: c["drm"])
     stats["trimmed"] = trim_channels(cfg, chans)
     return chans, stats, per_src
 
@@ -328,7 +352,7 @@ def sort_streams(streams):
     качество (HD выше SD) → стабильность за прошлые дни → скорость и задержка."""
     streams.sort(key=lambda s: (s.get("token", 0) != EXPIRED, not s.get("suspect"), not s.get("drm"),
                                 s.get("token", 0) != EXPIRING, not s.get("flaky"),
-                                quality_tier(s.get("h") or s.get("hint") or 0), s.get("stab", 1), s["score"]),
+                                quality_tier(s.get("h") or s.get("hint") or 0), s.get("stab", 1), bool(s.get("keep")), s["score"]),
                  reverse=True)
 
 
@@ -346,7 +370,8 @@ def finalize_channels(cfg, chans, results, rules, prev_urls, spare=0):
                 good.append({"url": c["url"], "opts": c["opts"], "src": c["src"], "res": r["res"], "h": r["h"],
                              "speed": r["speed"], "lat": r["lat"], "kind": r["kind"], "bw": r["bw"],
                              "score": stream_score(r, c["hint"], c["url"]), "ts": r["ts"], "hint": c["hint"],
-                             "drm": c["drm"] or bool(r.get("drm"))})
+                             "drm": c["drm"] or bool(r.get("drm")),
+                             "keep": bool(c.get("primary"))})
             elif prev_urls.get(c["url"], {}).get("ok_ts") and prev_urls[c["url"]].get("fail", 0) <= 3:
                 retry.append({"url": c["url"], "opts": c["opts"], "src": c["src"]})  # недавно работал — перепроверим
         if not good:
@@ -358,7 +383,7 @@ def finalize_channels(cfg, chans, results, rules, prev_urls, spare=0):
                     "canon": ch["canon"], "match_keys": sorted(set(
                         [key] + [norm_key(a) for a in (ch["canon"]["aliases"] if ch["canon"] else [])] +
                         [norm_key(n) for n in ch["names"]])),
-                    "tvg_id": "", "group": ""}
+                    "tvg_id": "", "group": "", "had": bool(ch.get("had"))}
     return out
 
 
@@ -371,7 +396,7 @@ def limit_channels(cfg, chans):
     def rank(ch):
         c = ch.get("canon")
         best = ch["streams"][0]
-        return (0 if c and c["priority"] else 1 if c else 2, -quality_tier(best.get("h") or best.get("hint") or 0),
+        return (0 if ch.get("had") else 1, 0 if c and c["priority"] else 1 if c else 2, -quality_tier(best.get("h") or best.get("hint") or 0),
                 -best["score"], ch["key"])
 
     keep = set(c["key"] for c in sorted(chans.values(), key=rank)[:limit])

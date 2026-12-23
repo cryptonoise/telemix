@@ -27,6 +27,8 @@ from .playlist import load_canon, loose_key, norm_key, parse_m3u, parse_playlist
 from .stream import check_all
 from .channels import TIMESHIFT_RX
 from .epg import download_epg
+from .channels import ADULT_GROUP_RX, ru_verdict
+from .playlist import bad_name, is_film, load_rules
 
 
 # ----------------------------------------------------------------------------
@@ -116,7 +118,7 @@ def search_candidates(gh, cfg, targets, since, sp):
         if gh.token:  # поиск по содержимому файлов доступен только с токеном
             # берём только «говорящие» названия: «Мир» или «Звезда» дали бы тысячи случайных совпадений
             names = [c["name"].split(".")[0] for c in targets if len(c["name"]) >= 8]
-            names = [n for n in names if n != "Первый канал"]
+            names = [n for n in names if n != "Первый канал"][:6]   # бережём лимиты GitHub
             old = set()
             for name in names:
                 for ext in ("m3u", "m3u8"):
@@ -207,7 +209,7 @@ def find_epg(cfg, gh, candidates, targets):
     ui.banner("Telemix — поиск программы передач")
     if not lack:
         print("\n  У всех каналов программа уже есть — искать нечего.\n")
-        return 0
+        return []
     print("\n  Каналов без программы: %d\n" % len(lack))
     known = set(epg_key(safe_url(u)) for u in read_list_file("epg_sources.txt"))
     results, notes, tried = [], [], 0
@@ -268,7 +270,7 @@ def find_epg(cfg, gh, candidates, targets):
             have |= best["gain"]
     if not ordered:
         print("\n  Новых программ для каналов без неё не нашлось.\n")
-        return 0
+        return []
     print("\n%s▸ Программа найдётся ещё для %d каналов%s" % (ui.H, len(have), ui.N))
     for i, r in enumerate(ordered, 1):
         sample = sorted(names[k] for k in r["gain"])
@@ -280,155 +282,200 @@ def find_epg(cfg, gh, candidates, targets):
         atomic_write(os.path.join(DATA_DIR, "finder_epg_last.txt"), block + "\n")
     except OSError:
         pass
-    return 0
+    return [r["url"] for r in ordered]
+
+
+# ----------------------------------------------------------------------------
+# Сканер: что полезного в найденных плейлистах (для всех каналов, не только «Для мамы»)
+# ----------------------------------------------------------------------------
+REPO_SOURCES = "https://raw.githubusercontent.com/cryptonoise/telemix/main/config/"
+FOUND_FILES = {"sources.txt": "sources_found.txt", "epg_sources.txt": "epg_sources_found.txt"}
+
+
+def wanted_channels(state, canon):
+    """(известные каналы без запаса потоков, ключи всех каналов, которые уже есть)."""
+    have = state.get("channels", {})
+    weak = {c["key"]: c for c in canon if len(have.get(c["key"], {}).get("streams", [])) < 2}
+    return weak, set(have)
+
+
+def file_offers(entries, cmap, rules, weak, have):
+    """Из плейлиста: ссылки на недостающие известные каналы и на каналы, которых у нас ещё нет."""
+    offers, per, new_keys = {}, Counter(), set()
+    for e in entries:
+        name, url = e["name"].strip(), e["url"]
+        if (not name or bad_name(name) or is_film(name, url) or TIMESHIFT_RX.search(name)
+                or ADULT_GROUP_RX.search(e.get("group", ""))
+                or any(rx.search(name) or rx.search(e.get("group", "")) for rx in rules["exclude"])):
+            continue
+        ce = cmap.get(norm_key(name))
+        key = ce["key"] if ce else norm_key(name)
+        if key in weak and per[key] < 3:
+            per[key] += 1
+            offers[url] = (key, name, e["opts"], False)
+        elif key not in have and key not in weak and key not in new_keys and len(new_keys) < 8:
+            if ru_verdict(e, False, ce is not None) == "ok":
+                new_keys.add(key)
+                offers[url] = (key, name, e["opts"], True)
+    return offers
+
+
+def scan_repos(cfg, gh, repos, state, known, max_repos, sp, scanned=None):
+    """Проверяет плейлисты из репозиториев. Возвращает (полезные источники, ссылки на EPG, счётчики)."""
+    canon, cmap = load_canon()
+    rules = load_rules()
+    weak, have = wanted_channels(state, canon)
+    found, epg_cands, checked, notes = [], {}, {}, []
+    n_repos = n_files = 0
+    # сначала репозитории с совпадениями внутри файлов, затем RU; внутри группы — свежие выше
+    order = sorted(repos.items(), key=lambda kv: kv[1]["pushed"], reverse=True)
+    order.sort(key=lambda kv: (0 if kv[1]["hits"] else 1 if kv[1]["ru"] else 2))
+    for full, info in order:
+        if n_repos >= max_repos:
+            break
+        if scanned is not None and scanned.get(full) == info["pushed"]:
+            continue          # с прошлой ночи репозиторий не менялся
+        n_repos += 1
+        sp.set("Репозиторий %d: %s · полезных плейлистов %d" % (n_repos, full[:34], len(found)))
+        paths = info["files"]
+        if not paths:
+            try:
+                tree = gh.get("/repos/%s/git/trees/%s" % (full, quote(info["branch"], safe="")), {"recursive": 1})
+            except RateLimited as e:
+                notes.append(str(e))
+                break
+            except Exception:
+                continue
+            paths = finder_files(tree.get("tree", []))
+            for x in tree.get("tree", []):
+                if x.get("type") == "blob" and re.search(r"(epg|xmltv|guide)[^/]*\.xml(\.gz)?$", x["path"], re.I):
+                    epg_cands.setdefault(raw_url(full, info["branch"], x["path"]), None)
+        if scanned is not None:
+            scanned[full] = info["pushed"]
+        for path in paths[:12]:
+            url = raw_url(full, info["branch"], path)
+            if epg_key(url) in known:
+                continue
+            known.add(epg_key(url))
+            try:
+                data = http_get(url, 30, max_bytes=8 * 1024 * 1024, ua=cfg.s("user_agent"))
+            except Exception:
+                continue
+            n_files += 1
+            header, entries = parse_playlist(data.decode("utf-8", "replace"))
+            for a in ("url-tvg", "x-tvg-url"):
+                for u in header.get(a, "").split(","):
+                    epg_cands.setdefault(u.strip(), None)
+            offers = file_offers(entries, cmap, rules, weak, have)
+            new = [(u, o[2]) for u, o in offers.items() if u not in checked]
+            for u, r in check_all(new, cfg, cfg.i("sample_bytes"), "finder").items():
+                checked[u] = r["ok"]
+            good = [o for u, o in offers.items() if checked.get(u)]
+            fill = {o[0] for o in good if not o[3]}
+            fresh = {o[1] for o in good if o[3]}
+            if fill or len(fresh) >= 3:     # ради одного случайного канала источник не берём
+                found.append({"url": url, "fill": fill, "fresh": fresh, "pushed": info["pushed"][:10]})
+                have |= {o[0] for o in good if o[3]}
+    found.sort(key=lambda f: (len(f["fill"]), len(f["fresh"]), f["pushed"]), reverse=True)
+    return found, epg_cands, {"repos": n_repos, "files": n_files, "notes": notes}
+
+
+def all_sources(name):
+    """Все уже известные ссылки: файл на сервере, найденные ранее и текущий файл из репозитория на GitHub."""
+    urls = [l.split()[0] for l in read_list_file(name) + read_list_file(FOUND_FILES[name])]
+    try:
+        text = http_get(REPO_SOURCES + name, 20).decode("utf-8", "replace")
+        urls += [l.split()[0] for l in text.splitlines() if l.strip().startswith(("http", "m3u.su"))]
+    except Exception as e:
+        log.info("список из репозитория недоступен: %s", err_str(e))
+    out = {}
+    for u in urls:
+        out.setdefault(epg_key(safe_url(u)) if u.startswith("http") else u, u)
+    return out
+
+
+def save_found(name, urls, limit=30):
+    """Найденное храним отдельно от ваших файлов: config/*_found.txt (самые новые — в конце, лишние вытесняются)."""
+    fname = FOUND_FILES[name]
+    have = [l.split()[0] for l in read_list_file(fname)]
+    merged = (have + [u for u in urls if u not in have])[-limit:]
+    text = "# Найдено Telemix на GitHub. Строку можно удалить; свои ссылки добавляйте в %s\n" % name
+    atomic_write(os.path.join(CONF_DIR, fname), text + "".join(u + "\n" for u in merged))
+    return len(set(merged) - set(have))
+
+
+def discover(cfg, gh, state, sp, max_repos, scanned=None):
+    weak, _ = wanted_channels(state, load_canon()[0])
+    since = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+    repos, notes = search_candidates(gh, cfg, list(weak.values()), since, sp)
+    known = set(all_sources("sources.txt"))
+    found, epg_cands, stats = scan_repos(cfg, gh, repos, state, known, max_repos, sp, scanned)
+    stats["notes"] = notes + stats["notes"]
+    stats["weak"] = len(weak)
+    return found, epg_cands, stats
+
+
+def nightly_search(cfg, state):
+    """Ночной поиск перед обновлением плейлиста: найденное само попадает в обновление."""
+    gh = GitHub(get_token(cfg))
+    with ui.spin("Ищу новые источники на GitHub") as sp:
+        found, epg_cands, st = discover(cfg, gh, state, sp, cfg.i("finder_daily_repos"),
+                                        state.setdefault("scanned_repos", {}))
+        added = save_found("sources.txt", [f["url"] for f in found])
+        sp.done_text("Репозиториев проверено: %d, новых источников: %d" % (st["repos"], added))
+    for n in dict.fromkeys(st["notes"]):
+        ui.item(n, "warn")
+    canon = load_canon()[0]
+    known_epg = set(all_sources("epg_sources.txt"))
+    epg_cands = {u: None for u in epg_cands if u.startswith("http") and epg_key(safe_url(u)) not in known_epg}
+    if epg_cands:
+        save_found("epg_sources.txt", find_epg(cfg, gh, epg_cands, [c for c in canon if c.get("mom")]), 15)
 
 
 def cmd_find_sources(cfg):
-    canon, cmap = load_canon()
-    targets = sorted([c for c in canon if c.get("mom")], key=lambda c: c["mom"])
-    if not targets:
-        print("В config/channels.conf нет каналов с пометкой mom — искать нечего.")
-        return 1
+    """Ручной поиск из меню: выводит полный список ссылок (старые и новые) без повторов."""
     ui.track = False
     ui.banner("Telemix — поиск новых источников")
-    print("\n  Ищу свежие плейлисты на GitHub с каналами из категории «Для мамы»: %d шт." % len(targets))
-    print("  Сначала обновлённые за неделю, потом за месяц. Остановить и увидеть найденное: Ctrl+C.\n")
+    print("\n  Ищу свежие плейлисты на GitHub: недостающие и новые каналы. Остановить: Ctrl+C.\n")
     token = get_token(cfg)
     if not token and sys.stdin.isatty():
-        print("  Без токена GitHub позволяет проверить лишь около 50 репозиториев в час и не ищет внутри файлов.")
-        print("  Токен без каких-либо прав создаётся на github.com → Settings → Developer settings → Tokens.")
-        token = getpass.getpass("  Вставьте токен (не отображается; Enter — искать без него): ").strip()
+        print("  Без токена GitHub позволяет проверить лишь около 50 репозиториев в час.")
+        print("  Для сервера создайте отдельный токен без каких-либо прав.")
+        token = getpass.getpass("  Вставьте токен (не отображается; Enter — без него): ").strip()
         if token:
             os.makedirs(CONF_DIR, exist_ok=True)
             atomic_write(token_file(), token + "\n", mode=0o600)
-            print("  Токен сохранён в %s (читать может только root).\n" % token_file())
     gh = GitHub(token)
-    known = set(safe_url(l.split()[0]) for l in read_list_file("sources.txt") if l.startswith("http"))
-    now = datetime.now(timezone.utc)
-    since_week = (now - timedelta(days=7)).strftime("%Y-%m-%d")
-    since_month = (now - timedelta(days=30)).strftime("%Y-%m-%d")
-    found, covered, cache, notes = [], {}, {}, []
-    seen_repos, files_done = 0, 0
-    epg_cands, stopped = {}, False
-    want = set(c["key"] for c in targets)
-
-    def missing():
-        return [c for c in targets if c["key"] not in covered]
-
+    state = load_json(STATE_FILE, {})
+    old = all_sources("sources.txt")
+    old_epg = all_sources("epg_sources.txt")
+    found, epg_cands, st = [], {}, {"notes": []}
     try:
-        with ui.spin("Ищу репозитории, обновлённые за последний месяц") as sp:
-            repos, more = search_candidates(gh, cfg, targets, since_month, sp)
-            notes += more
-            sp.done_text("Найдено репозиториев за месяц: %d" % len(repos))
-        for label, part in (("за неделю", {k: v for k, v in repos.items() if v["pushed"] >= since_week}),
-                            ("за месяц", {k: v for k, v in repos.items() if v["pushed"] < since_week})):
-            if not missing() or seen_repos >= cfg.i("finder_max_repos"):
-                break
-            # сначала с совпадениями внутри файлов, затем RU-репозитории; внутри группы — свежие выше
-            order = sorted(part.items(), key=lambda kv: kv[1]["pushed"], reverse=True)
-            order.sort(key=lambda kv: (0 if kv[1]["hits"] else 1 if kv[1]["ru"] else 2))
-            with ui.spin("Проверяю плейлисты, обновлённые %s" % label) as sp:
-                for full, info in order:
-                    if not missing() or seen_repos >= cfg.i("finder_max_repos"):
-                        break
-                    seen_repos += 1
-                    status = "Репозиторий %d: %s · каналов найдено %d из %d" % (seen_repos, full[:34], len(covered),
-                                                                           len(targets))
-                    sp.set(status)
-                    paths = info["files"]
-                    if not paths:
-                        try:
-                            tree = gh.get("/repos/%s/git/trees/%s" % (full, quote(info["branch"], safe="")),
-                                          {"recursive": 1})
-                            paths = finder_files(tree.get("tree", []))
-                            for x in tree.get("tree", []):
-                                if x.get("type") == "blob" and re.search(
-                                        r"(epg|xmltv|guide)[^/]*\.xml(\.gz)?$", x["path"], re.I):
-                                    epg_cands.setdefault(raw_url(full, info["branch"], x["path"]), None)
-                        except RateLimited as e:
-                            notes.append(str(e))
-                            break
-                        except Exception:
-                            continue
-                    for path in paths[:12]:
-                        url = raw_url(full, info["branch"], path)
-                        if url in known:
-                            continue
-                        known.add(url)
-                        try:
-                            data = http_get(url, 30, max_bytes=8 * 1024 * 1024, ua=cfg.s("user_agent"))
-                        except Exception:
-                            continue
-                        files_done += 1
-                        hits, per_ch = {}, Counter()
-                        header, entries = parse_playlist(data.decode("utf-8", "replace"))
-                        for a in ("url-tvg", "x-tvg-url"):
-                            for u in header.get(a, "").split(","):
-                                epg_cands.setdefault(u.strip(), None)
-                        for e in entries:
-                            c = cmap.get(norm_key(e["name"]))
-                            if c and c["key"] in want and not TIMESHIFT_RX.search(e["name"]) and per_ch[c["key"]] < 3:
-                                per_ch[c["key"]] += 1
-                                hits[e["url"]] = (c, e["opts"])
-                        if not hits:
-                            continue
-                        new = [(u, o) for u, (c, o) in hits.items() if u not in cache]
-                        for u, r in check_all(new, cfg, cfg.i("sample_bytes"), "finder").items():
-                            cache[u] = r["ok"]
-                        good = set(c["key"] for u, (c, _) in hits.items() if cache.get(u))
-                        if good:
-                            found.append({"url": url, "keys": good, "pushed": info["pushed"][:10]})
-                            for k in good:
-                                covered[k] = covered.get(k, 0) + 1
-                sp.done_text("Проверено репозиториев: %d, плейлистов: %d" % (seen_repos, files_done))
-            if any("лимит" in n for n in notes):
-                break
+        with ui.spin("Ищу и проверяю плейлисты") as sp:
+            found, epg_cands, st = discover(cfg, gh, state, sp, cfg.i("finder_max_repos"))
+            sp.done_text("Репозиториев: %d, плейлистов: %d, полезных: %d" % (st["repos"], st["files"], len(found)))
+        for n in dict.fromkeys(st["notes"]):
+            ui.item(n, "warn")
+        for i, f in enumerate(found[:20], 1):
+            print("  %d. обновлён %s: каналов из списка %d, новых %d" % (i, f["pushed"], len(f["fill"]), len(f["fresh"])))
+        canon = load_canon()[0]
+        epg_new = find_epg(cfg, gh, {u: None for u in epg_cands}, [c for c in canon if c.get("mom")])
     except KeyboardInterrupt:
         sys.stdout.write("\033[?25h\n")
-        print("  Поиск остановлен — показываю то, что успел найти.")
-        stopped = True
-    code = finder_report(targets, found, covered, notes, gh.token)
-    if not stopped:  # Ctrl+C — остановить всё; иначе следом ищем программу передач
-        code = find_epg(cfg, gh, epg_cands, targets) or code
-    return code
-
-
-def finder_report(targets, found, covered, notes, token):
-    for n in dict.fromkeys(notes):
-        ui.item(n, "warn")
-    print("\n%s▸ Каналы «Для мамы»%s" % (ui.H, ui.N))
-    for c in targets:
-        if c["key"] in covered:
-            print("  %s✔%s %s — рабочих источников: %d" % (ui.G, ui.N, c["name"], covered[c["key"]]))
-        else:
-            print("  %s✘%s %s — не найден" % (ui.R, ui.N, c["name"]))
-    if not found:
-        print("\n  Новых рабочих источников не нашлось.%s\n" % ("" if token else " С токеном GitHub поиск глубже."))
-        return 0
-    # сначала те, что дают больше всего ещё не закрытых каналов
-    left, ordered, have = list(found), [], set()
-    while left and len(ordered) < 20:
-        best = max(left, key=lambda f: (len(f["keys"] - have), len(f["keys"]), f["pushed"]))
-        left.remove(best)
-        ordered.append(best)
-        have |= best["keys"]
-    names = {c["key"]: c["name"] for c in targets}
-    total, got, need = set(covered), set(), 0
-    for need, f in enumerate(ordered, 1):
-        got |= f["keys"]
-        if got >= total:
-            break
-    ui.item("Чтобы закрыть все найденные каналы, достаточно первых %d ссылок; остальные — запас" % need, "info")
-    print("\n%s▸ Где что найдено%s" % (ui.H, ui.N))
-    for i, f in enumerate(ordered, 1):
-        print("  %d. обновлён %s: %s" % (i, f["pushed"], ", ".join(names[k] for k in names if k in f["keys"])))
-    block = "\n".join(f["url"] for f in ordered)
-    print("\n%s▸ Добавьте в %s%s\n%s\n%s\n%s" % (ui.H, os.path.join(CONF_DIR, "sources.txt"), ui.N, "─" * 58, block,
-                                            "─" * 58))
-    out = os.path.join(DATA_DIR, "finder_last.txt")
-    try:
-        atomic_write(out, block + "\n")
-        print("  Этот список сохранён и в %s\n" % out)
-    except OSError:
-        pass
+        print("  Поиск остановлен — показываю то, что есть.")
+        epg_new = []
+    new = [f["url"] for f in found[:20]]
+    save_found("sources.txt", new)
+    save_found("epg_sources.txt", epg_new, 15)
+    for name, had, fresh in (("sources.txt", old, new), ("epg_sources.txt", old_epg, epg_new)):
+        fresh = [u for u in dict.fromkeys(fresh) if epg_key(u) not in had]
+        block = "\n".join(["# уже есть"] + list(had.values()) + ["# новые"] + (fresh or ["# (ничего нового)"]))
+        print("\n%s▸ %s — полный список без повторов%s\n%s\n%s\n%s" % (ui.H, name, ui.N, "─" * 58, block, "─" * 58))
+        out = os.path.join(DATA_DIR, "finder_" + name)
+        try:
+            atomic_write(out, block + "\n")
+            print("  Сохранён в %s" % out)
+        except OSError:
+            pass
+    print("\n  Новые ссылки уже подключены: ночное обновление будет их использовать.\n")
     return 0

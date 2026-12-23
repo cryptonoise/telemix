@@ -27,7 +27,7 @@ from urllib.request import urlopen
 
 
 
-VERSION = "0.13"
+VERSION = "0.14"
 
 
 # ----------------------------------------------------------------------------
@@ -122,7 +122,9 @@ DEFAULTS = {
     "epg_max_mb": "400",
     "github_token": "",
     "finder_pages": "2",
-    "finder_max_repos": "500",
+    "finder_max_repos": "150",
+    "finder_daily": "yes",
+    "finder_daily_repos": "40",
     "finder_max_epg": "25",
     "deep_check": "yes",
     "deep_wait": "25",

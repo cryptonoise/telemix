@@ -36,7 +36,7 @@ def download_epg(url, cfg, dest):
 
 def build_epg(cfg, chans, extra_urls, out_path):
     """Склеивает EPG из нескольких XMLTV-источников для найденных каналов."""
-    urls = read_list_file("epg_sources.txt")
+    urls = read_list_file("epg_sources.txt") + read_list_file("epg_sources_found.txt")
     for u in extra_urls[:8]:  # ссылки url-tvg из самих плейлистов — не больше 8
         if u not in urls:
             urls.append(u)
