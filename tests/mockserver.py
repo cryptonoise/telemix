@@ -48,6 +48,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(text.encode(), "application/vnd.apple.mpegurl")
         if path.endswith(".ts"):
             seed = "same-stub-video" if path.startswith("stub/") else path
+            if path.startswith("live/pk/") and getattr(self.server, "video", None):
+                return self.reply(self.server.video, "video/mp2t")
             return self.reply(segment(seed), "video/mp2t")
         self.send_response(404)
         self.end_headers()

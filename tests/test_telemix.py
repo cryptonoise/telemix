@@ -107,6 +107,10 @@ class Update(unittest.TestCase):
 
     def test_end_to_end(self):
         srv, base = mockserver.start()
+        if shutil.which("ffmpeg"):   # большое настоящее видео: ffmpeg берёт лишь начало и закрывается раньше
+            srv.video = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25", "-t",
+                                        "20", "-c:v", "mpeg2video", "-b:v", "800k", "-f", "mpegts", "pipe:1"],
+                                       capture_output=True, check=True, timeout=120).stdout
         home = tempfile.mkdtemp(prefix="telemix-e2e-")
         www = os.path.join(home, "www")
         try:

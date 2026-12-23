@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -149,9 +150,12 @@ def segment_probe(snap, opts, cfg, look):
     static = False
     if look and not snap["enc"] and shutil.which("ffmpeg"):
         try:
-            out = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-an", "-vf", "fps=2,scale=32:18,format=gray",
-                                  "-frames:v", "12", "-f", "rawvideo", "pipe:1"], input=data, capture_output=True,
-                                 timeout=20).stdout
+            with tempfile.NamedTemporaryFile(prefix="telemix-seg-") as f:   # не через канал: ffmpeg читает не всё
+                f.write(data)
+                f.flush()
+                out = subprocess.run(["ffmpeg", "-v", "error", "-i", f.name, "-an", "-vf",
+                                      "fps=2,scale=32:18,format=gray", "-frames:v", "12", "-f", "rawvideo", "pipe:1"],
+                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout
             static = frames_static(out)
         except (OSError, subprocess.SubprocessError):
             pass

@@ -320,7 +320,6 @@ def hidden_command(argv):
 
 
 def main():
-    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     if len(sys.argv) > 1 and sys.argv[1].startswith("_"):
         return hidden_command(sys.argv[1:])
     ap = argparse.ArgumentParser(prog="telemix", description="Telemix v%s" % VERSION)
@@ -336,6 +335,9 @@ def main():
         return 0
     cfg = Cfg()
     if args.cmd == "status":
+        # только для status: «telemix status | head» без трейсбека. При обновлении SIGPIPE трогать нельзя —
+        # иначе процесс молча умирает, когда ffmpeg или сервер закрывает канал раньше, чем мы дописали.
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         return cmd_status(cfg, args)
     if args.cmd == "time":
         return cmd_time(cfg, args)

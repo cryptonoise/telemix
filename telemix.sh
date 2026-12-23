@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.11"
+VERSION="0.12"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -547,6 +547,7 @@ build_playlist() {  # идёт на переднем плане: этапы и �
   # </dev/null обязательно: при «curl | bash» в stdin лежит сам скрипт
   if "$BIN" update </dev/null && playlist_ready; then PLAYLIST_OK=1
   else warn "Плейлист собрать не удалось. Причина выше и в telemix status. Повторить: telemix update"; fi
+  printf '\e[?25h'          # вернуть курсор, если обновление оборвалось посреди анимации
 }
 
 final_screen() {  # final_screen URL
@@ -760,6 +761,7 @@ apply_upgrade() {   # выполняется уже новой версией с
 update_playlist() {  # то же, что telemix update: этапы, анимацию и время показывает сам telemix
   [ -x "$BIN" ] || { warn "Команда telemix не найдена — выберите «Обновить Telemix»"; return 0; }
   "$BIN" update </dev/null || warn "Обновление не удалось. Подробности: telemix status"
+  printf '\e[?25h'          # вернуть курсор, если обновление оборвалось посреди анимации
 }
 
 # ---------------------------- поиск новых источников -------------------------
