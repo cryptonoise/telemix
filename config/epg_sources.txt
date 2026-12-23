@@ -5,6 +5,7 @@
 # Дополнительно подхватываются ссылки, которые указаны в самих плейлистах.
 # ============================================================================
 https://iptvx.one/EPG
+https://iptvx.one/EPG_LITE
 https://iptvx.one/epg/epg.xml.gz
 https://iptvx.one/epg/epg_lite.xml.gz
 http://epg.it999.ru/epg.xml.gz
