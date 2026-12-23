@@ -27,7 +27,7 @@ from urllib.request import urlopen
 
 
 
-VERSION = "0.12"
+VERSION = "0.13"
 
 
 # ----------------------------------------------------------------------------
@@ -93,6 +93,9 @@ DEFAULTS = {
     "update_time": "03:00",
     "publish_dir": "/var/www/telemix",
     "workers": "40",
+    "ffprobe_workers": "24",
+    "deep_workers": "80",
+    "deep_ffmpeg": "0",
     "per_host_limit": "4",
     "timeout": "8",
     "check_budget": "14",
@@ -263,14 +266,38 @@ class UI:
         return Spin(self, text)
 
 
+def pmap(fn, items, workers, spin=None, label=""):
+    """Параллельный map: результаты в порядке items, в анимации — счётчик «сделано/всего»."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    items = list(items)
+    if not items:
+        return []
+    total = len(items)
+    if spin:
+        spin.set(label, 0, total)
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, total))) as ex:
+        futs = [ex.submit(fn, it) for it in items]
+        done, last = 0, 0.0
+        for _ in as_completed(futs):
+            done += 1
+            if spin and (done == total or time.time() - last >= 0.25):
+                last = time.time()
+                spin.set(label, done, total)
+        return [f.result() for f in futs]
+
+
 class Spin:
     def __init__(self, ui, text):
         self.ui, self.text, self.final = ui, text, None
+        self.title = text
         self._stop = threading.Event()
         self._th = None
 
-    def set(self, text):
-        self.text = text
+    def set(self, text, done=None, total=None):
+        """done/total — счётчик «33/444» в конце строки."""
+        self.title = text
+        self.text = text if done is None else "%s  %d/%d" % (text, done, total)
+        text = self.text
         write_progress("%s — %s" % (getattr(self.ui, "stage_name", ""), text))
 
     def done_text(self, text):
@@ -299,9 +326,9 @@ class Spin:
             sys.stdout.write("\r\033[2K\033[?25h")
             sys.stdout.flush()
         if et is None:
-            self.ui.item(self.final or self.text, "ok")
+            self.ui.item(self.final or self.title, "ok")
         else:
-            self.ui.item("%s — ошибка" % self.text, "err")
+            self.ui.item("%s — ошибка" % self.title, "err")
         return False
 
 
@@ -312,8 +339,10 @@ def spin_line(ui_, i, text, elapsed, started=None):
     """Одна строка анимации; обрезается по ширине окна, чтобы не переносилась."""
     tail = " (%s%s)" % (human_dur(elapsed), " · всего %s" % human_dur(time.time() - started) if started else "")
     width = max(20, shutil.get_terminal_size().columns - len(tail) - 5)
-    if len(text) > width:
-        text = text[:width - 1] + "…"
+    if len(text) > width:   # счётчик «33/444» в конце всегда оставляем видимым
+        m = re.search(r"\s{2}\d+/\d+$", text)
+        cnt = m.group(0) if m else ""
+        text = text[:max(10, width - len(cnt)) - 1] + "…" + cnt
     sys.stdout.write("\r\033[2K  %s%s%s %s%s%s%s" % (ui_.H, UI.FRAMES[i % len(UI.FRAMES)], ui_.N, text, ui_.D, tail, ui_.N))
 
 

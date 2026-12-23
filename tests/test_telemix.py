@@ -135,5 +135,23 @@ class Update(unittest.TestCase):
             shutil.rmtree(home, ignore_errors=True)
 
 
+class ParallelCounterTest(unittest.TestCase):
+    def test_pmap_keeps_order_and_counts(self):
+        from tmx.base import pmap
+
+        class FakeSpin:
+            def __init__(self):
+                self.last = None
+
+            def set(self, text, done=None, total=None):
+                self.last = (text, done, total)
+
+        sp = FakeSpin()
+        res = pmap(lambda x: (time.sleep(0.01 * (5 - x)), x * x)[1], range(5), 4, sp, "Проверка")
+        self.assertEqual(res, [0, 1, 4, 9, 16])
+        self.assertEqual(sp.last, ("Проверка", 5, 5))
+        self.assertEqual(pmap(lambda x: x, [], 4, sp, "x"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

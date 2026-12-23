@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.12"
+VERSION="0.13"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"

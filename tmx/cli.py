@@ -78,7 +78,7 @@ def cmd_update(cfg, args):
                         wave2[c["url"]] = c["opts"]
             if wave2:
                 results.update(check_all(list(wave2.items()), cfg, cfg.i("sample_bytes"), "Ищу запасные потоки", sp))
-            lang_bad = verify_languages(cfg, chans, results)
+            lang_bad = verify_languages(cfg, chans, results, sp)
             ok_n = sum(1 for r in results.values() if r["ok"])
             sp.done_text("Проверено %d потоков — рабочих %d" % (len(results), ok_n))
         if lang_bad:
@@ -95,7 +95,7 @@ def cmd_update(cfg, args):
         if can_probe:
             with ui.spin("Уточняю качество потоков") as sp:
                 sp.set("Уточняю качество потоков")
-                apply_ffprobe(cfg, chans)
+                apply_ffprobe(cfg, chans, sp)
         annotate(chans, state)
         with ui.spin("Ищу зависшие потоки и заглушки") as sp:
             health_stats, bad_urls = deep_check(cfg, chans, sp)

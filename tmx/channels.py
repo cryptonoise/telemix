@@ -5,9 +5,8 @@ import shutil
 import subprocess
 from collections import Counter
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 
-from .base import log
+from .base import log, pmap
 from .health import EXPIRED, EXPIRING, token_state
 from .playlist import REGIONS, clean_name, is_drm, loose_key, name_height_hint, norm_key
 from .stream import ffprobe_resolution, hdrs_from_opts, stream_score
@@ -136,13 +135,13 @@ def probe_audio_langs(url, opts, cfg):
         return []
 
 
-def verify_languages(cfg, chans, results):
+def verify_languages(cfg, chans, results, spin=None):
     """Мировые бренды из «смешанных» источников берём только если в потоке есть русская звуковая дорожка."""
     todo = [c for ch in chans.values() for c in ch["cands"] if c.get("need_lang") and results.get(c["url"], {}).get("ok")]
     if not todo:
         return 0
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        langs = list(ex.map(lambda c: probe_audio_langs(c["url"], c["opts"], cfg), todo))
+    langs = pmap(lambda c: probe_audio_langs(c["url"], c["opts"], cfg), todo, cfg.i("ffprobe_workers"),
+                 spin, "Проверяю русскую озвучку")
     bad = 0
     for c, l in zip(todo, langs):
         if not any(x in ("rus", "ru", "russian") for x in l):
@@ -382,7 +381,7 @@ def limit_channels(cfg, chans):
     return n
 
 
-def apply_ffprobe(cfg, chans):
+def apply_ffprobe(cfg, chans, spin=None):
     want = (cfg.s("use_ffprobe") or "auto").lower()
     if want in ("no", "false", "0") or not shutil.which("ffprobe"):
         return
@@ -391,8 +390,8 @@ def apply_ffprobe(cfg, chans):
     if not todo:
         return
     log.info("ffprobe: определяю разрешение у %d потоков", len(todo))
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        res = list(ex.map(lambda t: ffprobe_resolution(t[1]["url"], t[1]["opts"], cfg), todo))
+    res = pmap(lambda t: ffprobe_resolution(t[1]["url"], t[1]["opts"], cfg), todo, cfg.i("ffprobe_workers"),
+               spin, "Уточняю качество потоков")
     for (ch, s), wh in zip(todo, res):
         if wh:
             s["res"], s["h"] = "%dx%d" % wh, wh[1]

@@ -9,10 +9,12 @@ import subprocess
 import tempfile
 import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from .base import log
+import os
+import threading
+
+from .base import log, pmap
 from .playlist import VOD_RX
 from .stream import hdrs_from_opts, hls_parse, open_url, read_limited
 
@@ -137,7 +139,7 @@ def frames_static(raw, size=32 * 18, need=8):
     return all(sum(abs(a - b) for a, b in zip(first, raw[i * size:(i + 1) * size])) / size < 1.5 for i in range(1, n))
 
 
-def segment_probe(snap, opts, cfg, look):
+def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
     """(отпечаток начала свежего сегмента, картинка неподвижна?)."""
     try:
         limit = cfg.i("deep_static_mb") * 1024 * 1024 if look else 65536
@@ -153,9 +155,10 @@ def segment_probe(snap, opts, cfg, look):
             with tempfile.NamedTemporaryFile(prefix="telemix-seg-") as f:   # не через канал: ffmpeg читает не всё
                 f.write(data)
                 f.flush()
-                out = subprocess.run(["ffmpeg", "-v", "error", "-i", f.name, "-an", "-vf",
-                                      "fps=2,scale=32:18,format=gray", "-frames:v", "12", "-f", "rawvideo", "pipe:1"],
-                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout
+                with (ffmpeg_sem or threading.BoundedSemaphore(1 << 20)):   # ffmpeg грузит процессор — не больше N сразу
+                    out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", f.name, "-an",
+                                          "-vf", "fps=2,scale=32:18,format=gray", "-frames:v", "12", "-f", "rawvideo",
+                                          "pipe:1"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout
             static = frames_static(out)
         except (OSError, subprocess.SubprocessError):
             pass
@@ -170,20 +173,29 @@ def deep_check(cfg, chans, spin=None):
             if s.get("kind") == "hls" and not VOD_RX.search(s["url"])]
     if not cfg.b("deep_check") or not todo:
         return stats, set()
-    with ThreadPoolExecutor(max_workers=cfg.i("workers")) as ex:
-        if spin:
-            spin.set("Снимаю манифесты: %d потоков" % len(todo))
-        t0 = time.time()
-        first = list(ex.map(lambda t: snapshot(t[2]["url"], t[2].get("opts", []), cfg), todo))
-        wait = max(0.0, cfg.f("deep_wait") - (time.time() - t0))
-        if spin:
-            spin.set("Жду %d с и смотрю, появились ли новые куски видео" % wait)
-        time.sleep(wait)
-        second = list(ex.map(lambda t: snapshot(t[2]["url"], t[2].get("opts", []), cfg), todo))
-        if spin:
-            spin.set("Ищу заглушки и стоп-кадры")
-        probes = list(ex.map(lambda z: segment_probe(z[1], z[0][2].get("opts", []), cfg, z[0][1] == 0)
-                             if z[1] else ("", False), zip(todo, second)))
+    n, wait, workers = len(todo), cfg.f("deep_wait"), cfg.i("deep_workers")
+    ffmpeg_n = cfg.i("deep_ffmpeg") or min(8, max(2, (os.cpu_count() or 2) * 2))
+    sem = threading.BoundedSemaphore(ffmpeg_n)
+    stamp = [0.0] * n
+    ids = list(range(n))
+
+    def snap_first(i):
+        r = snapshot(todo[i][2]["url"], todo[i][2].get("opts", []), cfg)
+        stamp[i] = time.time()
+        return r
+
+    def snap_second(i):   # у каждого потока между снимками выдерживаем полные deep_wait секунд
+        left = wait - (time.time() - stamp[i])
+        if left > 0:
+            time.sleep(left)
+        return snapshot(todo[i][2]["url"], todo[i][2].get("opts", []), cfg)
+
+    first = pmap(snap_first, ids, workers, spin, "Проверка 1/3: первый снимок плейлистов")
+    second = pmap(snap_second, ids, workers, spin,
+                  "Проверка 2/3: повторный снимок (через %d с)" % wait)
+    probes = pmap(lambda i: segment_probe(second[i], todo[i][2].get("opts", []), cfg, todo[i][1] == 0, sem)
+                  if second[i] else ("", False), ids, workers, spin,
+                  "Проверка 3/3: ищу заглушки и стоп-кадры")
     same = defaultdict(set)
     for (ch, _, _), (digest, _) in zip(todo, probes):
         if digest:

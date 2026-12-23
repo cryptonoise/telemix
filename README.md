@@ -5,7 +5,7 @@
 ### Свой плейлист RU-каналов с программой передач
 
 <p>
-  <img alt="версия" src="https://img.shields.io/badge/версия-0.12-2ea44f?style=for-the-badge">
+  <img alt="версия" src="https://img.shields.io/badge/версия-0.13-2ea44f?style=for-the-badge">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.8+-3776AB?style=for-the-badge&logo=python&logoColor=white">
   <img alt="Nginx" src="https://img.shields.io/badge/Nginx-009639?style=for-the-badge&logo=nginx&logoColor=white">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-VPS-FCC624?style=for-the-badge&logo=linux&logoColor=black">
@@ -209,6 +209,7 @@ Telemix сам скачивает несколько источников про
 | Файл | Для чего |
 |---|---|
 | `telemix.conf` | основные настройки и лимиты (время обновления проще менять командой `telemix time`) |
+| ⚡ скорость | в `telemix.conf`: `workers` (проверка потоков), `ffprobe_workers` (качество и озвучка), `deep_workers` и `deep_ffmpeg` (зависшие потоки и стоп-кадры). Если сервер слабый — уменьшите, если мощный — увеличьте |
 | `sources.txt` | откуда брать плейлисты. Строка `m3u.su` подключает агрегатор целиком |
 | `epg_sources.txt` | откуда брать программу передач |
 | `channels.conf` | известные каналы: красивые названия, псевдонимы, категории |
