@@ -13,19 +13,15 @@ https://ngrch.github.io/iptv/ru.m3u  trusted
 https://ngrch.github.io/iptv/ru_full.m3u  trusted
 https://iptv-org.github.io/iptv/countries/ru.m3u  trusted
 https://loganettv.github.io/playlists/all.m3u  trusted
-https://raw.githubusercontent.com/Dimonovich/TV/Dimonovich/FREE/TV
 https://raw.githubusercontent.com/naggdd/iptv/main/ru.m3u  trusted
-
-# Дополнительные плейлисты
 https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru_smotrim.m3u  trusted
 https://raw.githubusercontent.com/substanc1/iptv-russia/main/streams/ru.m3u  trusted
 https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_russia.m3u8  trusted
+
+# Дополнительные плейлисты
+
 https://raw.githubusercontent.com/Boryn78/Lite_IPTV/main/Lite_IPTV.m3u
 https://raw.githubusercontent.com/denxvofficial/IPTV/main/iptv.m3u
-https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/playlist_clean.m3u
-https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/playlist%283%29.m3u8
-https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/playlist%284%29.m3u8
-https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/list-1.m3u
 https://raw.githubusercontent.com/ItxSlade/JustAPlaylist/main/tv.m3u8
 https://raw.githubusercontent.com/Phoenix89S/Mir-IpTV-Ru-/main/Mir_iptv_stable.m3u
 https://raw.githubusercontent.com/slawa99-prog/sv-iptv/main/tv.m3u
@@ -48,6 +44,33 @@ https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru_televizor24.m3
 https://raw.githubusercontent.com/slava-67/TV/IPTV/vpn.m3u
 https://raw.githubusercontent.com/iptv-org/iptv/master/streams/ru.m3u
 https://raw.githubusercontent.com/uzzirulzz-cyber/ebuzz/main/playlists/playlist_russia.m3u8
+https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/k%C3%B6nig.m3u
+https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/kgd_k%C3%B6nigsberg.m3u
+https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/klg_kgd_K%C3%B6nigsberg.m3u
+https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/SZFO_CFO_Ru.m3u
+m3u.su
+
+https://raw.githubusercontent.com/AVB2055/IPTV1/main/AVBTV.m3u8
+https://raw.githubusercontent.com/Phoenix89S/Mir-IpTV-Ru-/main/Super_RTRS_2026.m3u
+https://raw.githubusercontent.com/Alwwex/Gutu/main/Alwwex_Gutu_N.m3u8
+https://raw.githubusercontent.com/Alwwex/Gutu/main/Alwwex_Gutu_N%202.m3u8
+https://raw.githubusercontent.com/Wind7077/iptv-ru-bot/main/checked.m3u
+https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/stream-1.m3u
+https://raw.githubusercontent.com/ItxSlade/JustAPlaylist/main/test.m3u8
+https://raw.githubusercontent.com/13balvinder/Bs/main/playlist.m3u8
+https://raw.githubusercontent.com/artem-art998/IPTVru/main/iptv126.m3u
+https://raw.githubusercontent.com/timinside/IPTVru/gh-pages/old/IPTVstable.m3u8
+https://raw.githubusercontent.com/slawa99-prog/sv-iptv/main/custom.m3u
+https://raw.githubusercontent.com/ribert-tv/IPTV-RIBERT/main/data/base.m3u
+https://raw.githubusercontent.com/slawa99-prog/sv-iptv/main/extra-candidates-2026-11-17.m3u
+https://raw.githubusercontent.com/CATIOR/IPTV-RU-merged/main/merged_final_perfect.m3u
+https://raw.githubusercontent.com/Viktor792-S/iptv-de-ru-TV/main/Deutsch_Russisch_IBO_erreichbar.m3u
+https://raw.githubusercontent.com/maklarenm-ux/iptv-russia/main/IPTVru_main.m3u
+https://raw.githubusercontent.com/maklarenm-ux/iptv-russia/main/IPTVru_main1.m3u
+https://raw.githubusercontent.com/Alexander2045820/GoodTV/main/GoodTV/GoodTV.m3u
+https://raw.githubusercontent.com/CATIOR/IPTV-RU-merged/main/config/seed_original.m3u
+https://raw.githubusercontent.com/azikaz808-droid/my-tv-playlist/main/playlist/my_tv_clean.m3u
+
 
 # Региональные
 https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/k%C3%B6nig.m3u  trusted
