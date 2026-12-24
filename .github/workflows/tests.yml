@@ -42,8 +42,7 @@ jobs:
           git clone -q . /tmp/src
           cd /tmp/src
           git checkout -q -B main
-          echo "http://127.0.0.2:8766/list.m3u  trusted" > config/sources.txt
-          : > config/epg_sources.txt
+          printf '[trusted]\nhttp://127.0.0.2:8766/list.m3u\n' > config/sources.conf
           printf '\nmin_channels_abs = 2\ndeep_wait = 6\n' >> config/telemix.conf
           git -c user.name=ci -c user.email=ci@localhost commit -qam "ci sources"
           sudo git config --global --add safe.directory /tmp/src

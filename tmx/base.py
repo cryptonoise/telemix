@@ -27,7 +27,7 @@ from urllib.request import urlopen
 
 
 
-VERSION = "0.15"
+VERSION = "0.16"
 
 
 # ----------------------------------------------------------------------------
@@ -126,6 +126,12 @@ DEFAULTS = {
     "finder_max_repos": "150",
     "finder_daily": "yes",
     "finder_daily_repos": "40",
+    "finder_days": "7",
+    "finder_files_per_repo": "12",
+    "finder_found_max": "30",
+    "finder_min_new": "3",
+    "playlist_max_links": "5000",
+    "playlist_max_mb": "50",
     "finder_max_epg": "25",
     "deep_check": "yes",
     "deep_wait": "25",
@@ -148,6 +154,25 @@ class Cfg:
             self.p.read(self.path, encoding="utf-8")
         except configparser.Error as e:
             print("Ошибка в %s: %s" % (self.path, e), file=sys.stderr)
+        self._overlay_sources()
+
+    def _overlay_sources(self):
+        """Секция [options] из sources.conf (всё, что касается источников) имеет приоритет над telemix.conf."""
+        inside = False
+        try:
+            with open(conf_path("sources.conf"), encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("["):
+                        inside = line.lower() == "[options]"
+                    elif inside and "=" in line and not line.startswith("#"):
+                        k, _, v = line.partition("=")
+                        if k.strip() in DEFAULTS:
+                            if not self.p.has_section("telemix"):
+                                self.p.add_section("telemix")
+                            self.p.set("telemix", k.strip(), v.split(" #")[0].strip())
+        except OSError:
+            pass
 
     def s(self, k):
         return self.p.get("telemix", k, fallback=DEFAULTS[k]).strip()

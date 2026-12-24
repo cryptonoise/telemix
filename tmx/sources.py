@@ -78,7 +78,7 @@ def crawl_m3usu(cfg, opts):
 
 
 def expand_sources(cfg, lines):
-    """Строки sources.txt -> список ссылок на плейлисты. Строка 'm3u.su' разворачивается в живые плейлисты агрегатора."""
+    """Строки источников -> список ссылок на плейлисты. Строка 'm3u.su' разворачивается в живые плейлисты агрегатора."""
     urls, notes = [], []
     for l in lines:
         if re.match(r"^(?:https?://)?m3u\.su/?(?:\s|$)", l, re.I):
@@ -104,10 +104,13 @@ def fetch_sources(cfg, specs):
     def one(spec):
         u = spec["url"]
         try:
-            data = http_get(u, 60, ua=cfg.s("user_agent"))
+            data = http_get(u, 60, max_bytes=cfg.i("playlist_max_mb") * 1024 * 1024, ua=cfg.s("user_agent"))
             if data[:2] == b"\x1f\x8b":
                 data = gzip.decompress(data)
             header, entries = parse_playlist(data.decode("utf-8", "replace"))
+            if len(entries) > cfg.i("playlist_max_links"):
+                return {"url": u, "ok": False, "entries": [], "epg": [], "trusted": False,
+                        "err": "ссылок %d, больше %d — пропущен" % (len(entries), cfg.i("playlist_max_links"))}
             if not entries:
                 return {"url": u, "ok": False, "err": "нет каналов (не M3U?)", "entries": [], "epg": [], "trusted": False}
             epg = [x.strip() for k in ("url-tvg", "x-tvg-url") for x in header.get(k, "").split(",") if x.strip()]

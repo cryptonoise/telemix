@@ -97,6 +97,26 @@ class Scanner(unittest.TestCase):
             finder.http_get, finder.check_all = old_get, old_check
 
 
+class SourcesConf(unittest.TestCase):
+    def test_m3usu_is_one_link(self):
+        from tmx import srcconf
+        for u in ("m3u.su", "https://m3u.su", "https://m3u.su/", "http://M3U.su"):
+            self.assertEqual(srcconf.url_key(u), "m3u.su", u)
+        text = "[m3u.su]\nhttps://m3u.su\n\n[extra]\nhttp://a/1.m3u\n\n# программа\n[epg]\nhttp://e/1.gz\n"
+        out, new = srcconf.add_links(text, "extra", ["m3u.su", "http://a/1.m3u", "http://a/2.m3u", "http://a/2.m3u"])
+        self.assertEqual(new, ["http://a/2.m3u"])
+        self.assertEqual(srcconf.parse(out)["extra"], ["http://a/1.m3u", "http://a/2.m3u"])
+        self.assertEqual(out.count("//m3u.su\n"), 1)
+
+    def test_repo_file(self):
+        from tmx import srcconf
+        data = srcconf.read(os.path.join(ROOT, "config", "sources.conf"))
+        self.assertTrue(data["trusted"] and data["extra"] and data["epg"] and data["m3u.su"])
+        keys = [srcconf.url_key(u) for s in srcconf.SECTIONS for u in data[s]]
+        self.assertEqual(len(keys), len(set(keys)), "повторы в sources.conf")
+        self.assertEqual(data["options"]["playlist_max_links"], "5000")
+
+
 class Health(unittest.TestCase):
     def jwt(self, exp):
         body = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
@@ -188,8 +208,8 @@ class Update(unittest.TestCase):
             shutil.copytree(os.path.join(ROOT, "config"), os.path.join(home, "config"))
             with open(os.path.join(home, "config", "telemix.conf"), "a", encoding="utf-8") as f:
                 f.write("\nmin_channels_abs = 2\ncheck_budget = 6\ndeep_wait = 6\nuse_ffprobe = no\nepg_enabled = no\n")
-            with open(os.path.join(home, "config", "sources.txt"), "w") as f:
-                f.write(base + "/list.m3u  trusted\n")
+            with open(os.path.join(home, "config", "sources.conf"), "w") as f:
+                f.write("[trusted]\n" + base + "/list.m3u\n")
             env = dict(os.environ, TELEMIX_HOME=home, TELEMIX_WWW=www)
             run = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "update"], env=env,
                                  capture_output=True, text=True, timeout=240)
@@ -207,8 +227,8 @@ class Update(unittest.TestCase):
                     return json.load(f)["summary"]["checked"]
 
             first = checked()
-            with open(os.path.join(home, "config", "sources.txt"), "w") as f:
-                f.write(base + "/list2.m3u  trusted\n")
+            with open(os.path.join(home, "config", "sources.conf"), "w") as f:
+                f.write("[trusted]\n" + base + "/list2.m3u\n")
             with open(os.path.join(home, "config", "telemix.conf"), "a", encoding="utf-8") as f:
                 f.write("\nfinder_daily = no\n")
             skip = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "update", "--nightly"], env=env,

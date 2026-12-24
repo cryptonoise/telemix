@@ -22,6 +22,8 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 from urllib.request import urlopen
 
+from . import srcconf
+from .base import conf_path
 from .base import (CONF_DIR, DATA_DIR, STATE_FILE, atomic_write, err_str, http_get, load_json, log, safe_url, short_url, ui)
 from .playlist import load_canon, loose_key, norm_key, parse_m3u, parse_playlist, read_list_file
 from .stream import check_all
@@ -86,7 +88,7 @@ def finder_files(tree):
              and not re.search(r"(^|/)(node_modules|\.git|readme|requirements|license|log)", x["path"], re.I)]
     hint = re.compile(r"ru|rus|росс|russia|iptv|tv|тв|kino|кино|play|list", re.I)
     files.sort(key=lambda x: (x["path"].count("/"), 0 if hint.search(x["path"]) else 1, x["path"].lower().endswith(".txt")))
-    return [x["path"] for x in files[:12]]
+    return [x["path"] for x in files[:40]]
 
 
 def raw_url(repo, branch, path):
@@ -211,7 +213,7 @@ def find_epg(cfg, gh, candidates, targets):
         print("\n  У всех каналов программа уже есть — искать нечего.\n")
         return []
     print("\n  Каналов без программы: %d\n" % len(lack))
-    known = set(epg_key(safe_url(u)) for u in read_list_file("epg_sources.txt"))
+    known = set(epg_key(safe_url(u)) for u in srcconf.read()["epg"])
     results, notes, tried = [], [], 0
     try:
         with ui.spin("Ищу ссылки на программу передач") as sp:
@@ -276,8 +278,6 @@ def find_epg(cfg, gh, candidates, targets):
         sample = sorted(names[k] for k in r["gain"])
         print("  %d. +%d: %s%s" % (i, len(sample), ", ".join(sample[:6]), "…" if len(sample) > 6 else ""))
     block = "\n".join(r["url"] for r in ordered)
-    print("\n%s▸ Добавьте в %s%s\n%s\n%s\n%s" % (ui.H, os.path.join(CONF_DIR, "epg_sources.txt"), ui.N, "─" * 58,
-                                            block, "─" * 58))
     try:
         atomic_write(os.path.join(DATA_DIR, "finder_epg_last.txt"), block + "\n")
     except OSError:
@@ -289,7 +289,6 @@ def find_epg(cfg, gh, candidates, targets):
 # Сканер: что полезного в найденных плейлистах (для всех каналов, не только «Для мамы»)
 # ----------------------------------------------------------------------------
 REPO_SOURCES = "https://raw.githubusercontent.com/cryptonoise/telemix/main/config/"
-FOUND_FILES = {"sources.txt": "sources_found.txt", "epg_sources.txt": "epg_sources_found.txt"}
 
 
 def wanted_channels(state, canon):
@@ -352,7 +351,7 @@ def scan_repos(cfg, gh, repos, state, known, max_repos, sp, scanned=None):
                     epg_cands.setdefault(raw_url(full, info["branch"], x["path"]), None)
         if scanned is not None:
             scanned[full] = info["pushed"]
-        for path in paths[:12]:
+        for path in paths[:cfg.i("finder_files_per_repo")]:
             url = raw_url(full, info["branch"], path)
             if epg_key(url) in known:
                 continue
@@ -366,6 +365,8 @@ def scan_repos(cfg, gh, repos, state, known, max_repos, sp, scanned=None):
             for a in ("url-tvg", "x-tvg-url"):
                 for u in header.get(a, "").split(","):
                     epg_cands.setdefault(u.strip(), None)
+            if len(entries) > cfg.i("playlist_max_links"):
+                continue
             offers = file_offers(entries, cmap, rules, weak, have)
             new = [(u, o[2]) for u, o in offers.items() if u not in checked]
             for u, r in check_all(new, cfg, cfg.i("sample_bytes"), "finder").items():
@@ -373,42 +374,47 @@ def scan_repos(cfg, gh, repos, state, known, max_repos, sp, scanned=None):
             good = [o for u, o in offers.items() if checked.get(u)]
             fill = {o[0] for o in good if not o[3]}
             fresh = {o[1] for o in good if o[3]}
-            if fill or len(fresh) >= 3:     # ради одного случайного канала источник не берём
+            if fill or len(fresh) >= cfg.i("finder_min_new"):     # ради одного случайного канала источник не берём
                 found.append({"url": url, "fill": fill, "fresh": fresh, "pushed": info["pushed"][:10]})
                 have |= {o[0] for o in good if o[3]}
     found.sort(key=lambda f: (len(f["fill"]), len(f["fresh"]), f["pushed"]), reverse=True)
     return found, epg_cands, {"repos": n_repos, "files": n_files, "notes": notes}
 
 
-def all_sources(name):
-    """Все уже известные ссылки: файл на сервере, найденные ранее и текущий файл из репозитория на GitHub."""
-    urls = [l.split()[0] for l in read_list_file(name) + read_list_file(FOUND_FILES[name])]
+def repo_sources_text():
+    """sources.conf из репозитория на GitHub (там вы правите его руками); недоступен — берём серверный."""
     try:
-        text = http_get(REPO_SOURCES + name, 20).decode("utf-8", "replace")
-        urls += [l.split()[0] for l in text.splitlines() if l.strip().startswith(("http", "m3u.su"))]
+        return http_get(REPO_SOURCES + "sources.conf", 20).decode("utf-8", "replace")
     except Exception as e:
-        log.info("список из репозитория недоступен: %s", err_str(e))
-    out = {}
-    for u in urls:
-        out.setdefault(epg_key(safe_url(u)) if u.startswith("http") else u, u)
-    return out
+        log.info("sources.conf из репозитория недоступен: %s", err_str(e))
+    with open(conf_path("sources.conf"), encoding="utf-8") as f:
+        return f.read()
 
 
-def save_found(name, urls, limit=30):
+def known_keys(repo_text):
+    """Ключи всех уже известных ссылок: репозиторий, сервер и найденные раньше."""
+    keys = set()
+    for data in (srcconf.parse(repo_text), srcconf.read()):
+        keys |= {srcconf.url_key(u) for sec in srcconf.SECTIONS for u in data[sec]}
+    for name in ("sources_found.txt", "epg_sources_found.txt"):
+        keys |= {srcconf.url_key(l) for l in read_list_file(name) if l.startswith("http")}
+    return keys
+
+
+def save_found(fname, urls, limit):
     """Найденное храним отдельно от ваших файлов: config/*_found.txt (самые новые — в конце, лишние вытесняются)."""
-    fname = FOUND_FILES[name]
     have = [l.split()[0] for l in read_list_file(fname)]
     merged = (have + [u for u in urls if u not in have])[-limit:]
-    text = "# Найдено Telemix на GitHub. Строку можно удалить; свои ссылки добавляйте в %s\n" % name
+    text = "# Найдено Telemix на GitHub. Строку можно удалить; свои ссылки добавляйте в sources.conf\n"
     atomic_write(os.path.join(CONF_DIR, fname), text + "".join(u + "\n" for u in merged))
     return len(set(merged) - set(have))
 
 
 def discover(cfg, gh, state, sp, max_repos, scanned=None):
     weak, _ = wanted_channels(state, load_canon()[0])
-    since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
+    since = (datetime.now(timezone.utc) - timedelta(days=cfg.i("finder_days"))).strftime("%Y-%m-%d")
     repos, notes = search_candidates(gh, cfg, list(weak.values()), since, sp)
-    known = set(all_sources("sources.txt"))
+    known = {re.sub(r"^https?://", "", k) for k in known_keys(repo_sources_text())}
     found, epg_cands, stats = scan_repos(cfg, gh, repos, state, known, max_repos, sp, scanned)
     stats["notes"] = notes + stats["notes"]
     stats["weak"] = len(weak)
@@ -421,15 +427,16 @@ def nightly_search(cfg, state):
     with ui.spin("Ищу новые источники на GitHub") as sp:
         found, epg_cands, st = discover(cfg, gh, state, sp, cfg.i("finder_daily_repos"),
                                         state.setdefault("scanned_repos", {}))
-        added = save_found("sources.txt", [f["url"] for f in found])
+        added = save_found("sources_found.txt", [f["url"] for f in found], cfg.i("finder_found_max"))
         sp.done_text("Репозиториев проверено: %d, новых источников: %d" % (st["repos"], added))
     for n in dict.fromkeys(st["notes"]):
         ui.item(n, "warn")
     canon = load_canon()[0]
-    known_epg = set(all_sources("epg_sources.txt"))
-    epg_cands = {u: None for u in epg_cands if u.startswith("http") and epg_key(safe_url(u)) not in known_epg}
+    known_epg = known_keys(repo_sources_text())
+    epg_cands = {u: None for u in epg_cands if u.startswith("http") and srcconf.url_key(u) not in known_epg}
     if epg_cands:
-        save_found("epg_sources.txt", find_epg(cfg, gh, epg_cands, [c for c in canon if c.get("mom")]), 15)
+        save_found("epg_sources_found.txt", find_epg(cfg, gh, epg_cands, [c for c in canon if c.get("mom")]),
+                   cfg.i("finder_found_max"))
 
 
 def cmd_find_sources(cfg):
@@ -447,8 +454,8 @@ def cmd_find_sources(cfg):
             atomic_write(token_file(), token + "\n", mode=0o600)
     gh = GitHub(token)
     state = load_json(STATE_FILE, {})
-    old = all_sources("sources.txt")
-    old_epg = all_sources("epg_sources.txt")
+    repo_text = repo_sources_text()
+    known_before = known_keys(repo_text)
     found, epg_cands, st = [], {}, {"notes": []}
     try:
         with ui.spin("Ищу и проверяю плейлисты") as sp:
@@ -463,17 +470,21 @@ def cmd_find_sources(cfg):
         print("  Поиск остановлен — показываю то, что есть.")
         epg_new = []
     new = [f["url"] for f in found[:20]]
-    save_found("sources.txt", new)
-    save_found("epg_sources.txt", epg_new, 15)
-    for name, had, fresh in (("sources.txt", old, new), ("epg_sources.txt", old_epg, epg_new)):
-        fresh = [u for u in dict.fromkeys(fresh) if epg_key(u) not in had]
-        block = "\n".join(["# уже есть"] + list(had.values()) + ["# новые"] + (fresh or ["# (ничего нового)"]))
-        print("\n%s▸ %s — полный список без повторов%s\n%s\n%s\n%s" % (ui.H, name, ui.N, "─" * 58, block, "─" * 58))
-        out = os.path.join(DATA_DIR, "finder_" + name)
-        try:
-            atomic_write(out, block + "\n")
-            print("  Сохранён в %s" % out)
-        except OSError:
-            pass
-    print("\n  Новые ссылки уже подключены: ночное обновление будет их использовать.\n")
+    fresh = [u for u in dict.fromkeys(new) if srcconf.url_key(u) not in known_before]
+    fresh_epg = [u for u in dict.fromkeys(epg_new) if srcconf.url_key(u) not in known_before]
+    save_found("sources_found.txt", fresh, cfg.i("finder_found_max"))
+    save_found("epg_sources_found.txt", fresh_epg, cfg.i("finder_found_max"))
+    text, _ = srcconf.add_links(repo_text, "extra", fresh)
+    text, _ = srcconf.add_links(text, "epg", fresh_epg)
+    rule = "─" * 58
+    print("\n%s▸ Новые ссылки (их нет ни на сервере, ни на GitHub)%s" % (ui.H, ui.N))
+    print("\n".join(["[extra]"] + (fresh or ["# ничего нового"]) + ["", "[epg]"] + (fresh_epg or ["# ничего нового"])))
+    print("\n%s▸ Готовый sources.conf целиком: старые и новые без повторов%s\n%s\n%s%s" % (ui.H, ui.N, rule, text, rule))
+    out = os.path.join(DATA_DIR, "finder_sources.conf")
+    try:
+        atomic_write(out, text)
+        print("  Сохранён в %s" % out)
+    except OSError:
+        pass
+    print("\n  Новые ссылки уже подключены: обновление по расписанию будет их использовать.\n")
     return 0

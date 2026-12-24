@@ -11,6 +11,7 @@ from collections import defaultdict
 from urllib.request import Request
 from xml.sax.saxutils import escape as xml_escape
 
+from . import srcconf
 from .base import Fail, OPENER, VERSION, err_str, log, short_url
 from .playlist import loose_key, norm_key, read_list_file, translit
 
@@ -36,7 +37,7 @@ def download_epg(url, cfg, dest):
 
 def build_epg(cfg, chans, extra_urls, out_path, spin=None):
     """Склеивает EPG из нескольких XMLTV-источников для найденных каналов."""
-    urls = read_list_file("epg_sources.txt") + read_list_file("epg_sources_found.txt")
+    urls = srcconf.read()["epg"] + read_list_file("epg_sources_found.txt")
     for u in extra_urls[:8]:  # ссылки url-tvg из самих плейлистов — не больше 8
         if u not in urls:
             urls.append(u)

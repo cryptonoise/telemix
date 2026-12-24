@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 
+from . import srcconf
 from .base import (days_since_update, every, next_run, err_str, Busy, Cfg, DATA_DIR, DEFAULTS, LOG_FILE, Lock, PROGRESS_FILE, STATE_FILE, VERSION, atomic_write, human_dur, load_json, log, save_json, set_conf_key, setup_logging, short_url, spin_line, ui, valid_time, write_progress)
 from .playlist import load_canon, load_rules, read_list_file
 from .stream import check_all
@@ -46,9 +47,10 @@ def cmd_update(cfg, args):
                 log.error("ночной поиск: %s", e, exc_info=True)
                 ui.item("Поиск не удался: %s" % err_str(e), "warn")
         ui.stage(1, "Источники плейлистов")
-        lines = read_list_file("sources.txt") + read_list_file("sources_found.txt")
+        srcconf.migrate()
+        lines = srcconf.playlist_lines() + read_list_file("sources_found.txt")
         if not lines:
-            raise RuntimeError("в config/sources.txt нет источников")
+            raise RuntimeError("в config/sources.conf нет источников")
         with ui.spin("Ищу плейлисты (в том числе на m3u.su)") as sp:
             specs, notes = expand_sources(cfg, lines)
             sp.done_text("Список источников собран: %d" % len(specs))
@@ -326,6 +328,10 @@ def hidden_command(argv):
         print(cfg.s(argv[1]) if argv[1] in DEFAULTS else "")
     elif cmd == "_set" and len(argv) == 3 and argv[1] in DEFAULTS:
         set_conf_key(argv[1], argv[2])
+    elif cmd == "_migrate-sources":
+        n = srcconf.migrate()
+        if n:
+            print(n)
     elif cmd == "_migrate":
         # прежние значения по умолчанию в вашем telemix.conf -> новые; изменённые вручную не трогаем
         for key, old in (("max_run_minutes", "120"), ("max_channels", "1000"), ("max_check_channels", "1800")):

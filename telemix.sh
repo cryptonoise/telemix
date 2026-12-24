@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.15"
+VERSION="0.16"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -360,8 +360,11 @@ merge_config() {  # merge_config [файл со старыми md5 станда�
   local oldmd5="${1:-}" f cur new
   mkdir -p "$CONF_DIR" "$INSTALL_DIR/data" "$INSTALL_DIR/logs" "$WWW_DIR"; chmod 755 "$WWW_DIR"
   [ -e "$CONF_DIR/telemix.conf" ] || { cp "$REPO_DIR/config/telemix.conf" "$CONF_DIR/telemix.conf"; ok "Создан config/telemix.conf"; }
-  for f in sources.txt epg_sources.txt channels.conf rules.conf categories.conf mama.conf; do
+  local moved; moved="$(tx _migrate-sources)"
+  [ -z "$moved" ] || ok "Списки объединены в config/sources.conf (ваших ссылок перенесено: $moved; прежние файлы — *.bak)"
+  for f in sources.conf channels.conf rules.conf categories.conf mama.conf; do
     cur="$CONF_DIR/$f"; new="$REPO_DIR/config/$f"
+    [ "$f" = sources.conf ] && [ -n "$moved" ] && continue   # только что собран при переезде
     if [ ! -e "$cur" ]; then cp "$new" "$cur"; ok "Создан config/$f"
     elif cmp -s "$cur" "$new"; then :
     elif [ -n "$oldmd5" ] && grep -q "^$(md5sum < "$cur" | cut -d' ' -f1)  $f$" "$oldmd5" 2>/dev/null; then
@@ -727,7 +730,7 @@ do_upgrade() {
   stage "Загрузка новой версии"
   local old_md5="$INSTALL_DIR/.old-defaults.md5" f
   : > "$old_md5"
-  for f in sources.txt epg_sources.txt channels.conf rules.conf categories.conf mama.conf; do
+  for f in sources.conf channels.conf rules.conf categories.conf mama.conf; do
     [ -f "$REPO_DIR/config/$f" ] && printf '%s  %s\n' "$(md5sum < "$REPO_DIR/config/$f" | cut -d' ' -f1)" "$f" >> "$old_md5"
   done
   fetch_code
@@ -767,7 +770,7 @@ update_playlist() {  # то же, что telemix update: этапы, анима�
 # ---------------------------- поиск новых источников -------------------------
 # Только ручной запуск из меню уже установленного Telemix; при установке не выполняется.
 update_sources() {   # свежие списки из репозитория; прежние файлы сохраняются рядом как .bak
-  local files="sources.txt epg_sources.txt" f tmp
+  local files="sources.conf" f tmp
   [ "$(cfg_get mom_category)" = no ] || files="$files mama.conf"
   spin "Скачиваю списки с GitHub" git -C "$REPO_DIR" fetch --depth 1 -q origin "$REPO_BRANCH" || return 0
   for f in $files; do
