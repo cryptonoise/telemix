@@ -8,7 +8,7 @@ from collections import defaultdict
 
 from .base import log, pmap
 from .health import EXPIRED, EXPIRING, token_state
-from .playlist import REGIONS, bad_name, clean_name, is_film, is_drm, loose_key, name_height_hint, norm_key
+from .playlist import REGIONS, bad_name, clean_name, is_film, read_list_file, is_drm, loose_key, name_height_hint, norm_key
 from .stream import ffprobe_resolution, hdrs_from_opts, stream_score
 
 
@@ -258,6 +258,7 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
     stats = Counter()
     per_src = [{"entries": 0, "unique": 0} for _ in src_results]
     ru_filter = cfg.b("ru_filter")
+    blocked = read_list_file("blocked.txt")
     for si, sr in enumerate(src_results):
         trusted = bool(sr.get("trusted"))
         for e in sr["entries"]:
@@ -287,7 +288,7 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
                     stats["foreign"] += 1
                     continue
                 need_lang = v == "maybe"
-            if bad_name(name) or is_film(name, e["url"]):
+            if bad_name(name) or is_film(name, e["url"]) or any(x in e["url"] for x in blocked):
                 stats["junk"] += 1
                 continue
             if e["url"] in seen:
@@ -324,7 +325,7 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
         ch["had"] = True
         for n, st in enumerate(old.get("streams", []) + old.get("retry", [])):
             url = st["url"]
-            if is_film(name, url):
+            if is_film(name, url) or any(x in url for x in blocked):
                 continue
             ch.setdefault("prior", []).append({
                 "url": url, "opts": st.get("opts", []), "src": -1, "hint": st.get("hint", 0), "trusted": True,
@@ -351,7 +352,7 @@ def sort_streams(streams):
     """Порядок важности: токен жив → не стоп-кадр → без DRM → токен доживёт до завтра → поток не «мигает» →
     качество (HD выше SD) → стабильность за прошлые дни → скорость и задержка."""
     streams.sort(key=lambda s: (s.get("token", 0) != EXPIRED, not s.get("suspect"), not s.get("drm"),
-                                s.get("token", 0) != EXPIRING, not s.get("flaky"),
+                                s.get("token", 0) != EXPIRING, not s.get("flaky"), not s.get("slow"),
                                 quality_tier(s.get("h") or s.get("hint") or 0), s.get("stab", 1), bool(s.get("keep")), s["score"]),
                  reverse=True)
 

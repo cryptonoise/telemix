@@ -406,7 +406,7 @@ def save_found(name, urls, limit=30):
 
 def discover(cfg, gh, state, sp, max_repos, scanned=None):
     weak, _ = wanted_channels(state, load_canon()[0])
-    since = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+    since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
     repos, notes = search_candidates(gh, cfg, list(weak.values()), since, sp)
     known = set(all_sources("sources.txt"))
     found, epg_cands, stats = scan_repos(cfg, gh, repos, state, known, max_repos, sp, scanned)
@@ -456,8 +456,6 @@ def cmd_find_sources(cfg):
             sp.done_text("Репозиториев: %d, плейлистов: %d, полезных: %d" % (st["repos"], st["files"], len(found)))
         for n in dict.fromkeys(st["notes"]):
             ui.item(n, "warn")
-        for i, f in enumerate(found[:20], 1):
-            print("  %d. обновлён %s: каналов из списка %d, новых %d" % (i, f["pushed"], len(f["fill"]), len(f["fresh"])))
         canon = load_canon()[0]
         epg_new = find_epg(cfg, gh, {u: None for u in epg_cands}, [c for c in canon if c.get("mom")])
     except KeyboardInterrupt:

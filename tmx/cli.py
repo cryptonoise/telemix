@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from .base import (err_str, Busy, Cfg, DATA_DIR, DEFAULTS, LOG_FILE, Lock, PROGRESS_FILE, STATE_FILE, VERSION, atomic_write, human_dur, load_json, log, save_json, set_conf_key, setup_logging, short_url, spin_line, ui, valid_time, write_progress)
+from .base import (days_since_update, every, next_run, err_str, Busy, Cfg, DATA_DIR, DEFAULTS, LOG_FILE, Lock, PROGRESS_FILE, STATE_FILE, VERSION, atomic_write, human_dur, load_json, log, save_json, set_conf_key, setup_logging, short_url, spin_line, ui, valid_time, write_progress)
 from .playlist import load_canon, load_rules, read_list_file
 from .stream import check_all
 from .sources import expand_sources, fetch_sources
@@ -31,6 +31,11 @@ def cmd_update(cfg, args):
     rules = load_rules()
     ui.started = t0
     write_progress("Начинаю обновление")
+    if args.nightly:     # таймер срабатывает каждую ночь, а обновляемся раз в update_days дней
+        since = days_since_update()
+        if since is not None and since < cfg.i("update_days"):
+            log.info("обновление было %d дн. назад, следующее — %s", since, next_run(cfg).strftime("%Y-%m-%d %H:%M"))
+            return 0
     ui.banner("Telemix %s — обновление" % VERSION)
     try:
         if args.nightly and cfg.b("finder_daily") and state.get("channels"):
@@ -113,7 +118,7 @@ def cmd_update(cfg, args):
             with ui.spin("Уточняю качество потоков") as sp:
                 sp.set("Уточняю качество потоков")
                 apply_ffprobe(cfg, chans, sp)
-        annotate(chans, state)
+        annotate(chans, state, cfg.i("update_days") * 86400 + 7200)
         with ui.spin("Ищу зависшие потоки и заглушки") as sp:
             health_stats, bad_urls = deep_check(cfg, chans, sp)
             sp.done_text("Убрано зависших: %d, заглушек: %d; стоп-кадров отодвинуто: %d" % (
@@ -139,7 +144,7 @@ def cmd_update(cfg, args):
             tmp_epg = os.path.join(DATA_DIR, "epg.new.xml.gz")
             with ui.spin("Скачиваю и сопоставляю программу") as sp:
                 try:
-                    epg_path, epg_stats = build_epg(cfg, chans, extra, tmp_epg)
+                    epg_path, epg_stats = build_epg(cfg, chans, extra, tmp_epg, sp)
                 except Exception as e:
                     log.error("EPG: %s", e)
                     epg_stats = {"error": str(e), "sources": []}
@@ -245,18 +250,18 @@ def apply_timers(cfg):
     if not has_systemd:
         atomic_write("/etc/cron.d/telemix", "# Создано Telemix — меняется командой: telemix time\n"
                      "%d %d * * * root /usr/local/bin/telemix update --nightly >> %s 2>&1\n" % (mm, hh, LOG_FILE))
-        return "cron: каждый день в %02d:%02d" % (hh, mm)
+        return "cron: %s в %02d:%02d" % (every(cfg), hh, mm)
     atomic_write("/etc/systemd/system/telemix-update.service", (
         "[Unit]\nDescription=Telemix: ежедневное обновление\nAfter=network-online.target\n"
         "Wants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/telemix update --nightly\n"
         "Nice=10\nTimeoutStartSec=8h\n"))
     atomic_write("/etc/systemd/system/telemix-update.timer", (
-        "[Unit]\nDescription=Telemix: обновление каждый день в %02d:%02d\n\n[Timer]\n"
+        "[Unit]\nDescription=Telemix: ночное обновление в %02d:%02d\n\n[Timer]\n"
         "OnCalendar=*-*-* %02d:%02d:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n") % (hh, mm, hh, mm))
     subprocess.run(["systemctl", "daemon-reload"], check=False)
     subprocess.run(["systemctl", "enable", "telemix-update.timer"], check=False, capture_output=True)
     subprocess.run(["systemctl", "restart", "telemix-update.timer"], check=False, capture_output=True)
-    return "каждый день в %02d:%02d" % (hh, mm)
+    return "%s в %02d:%02d" % (every(cfg), hh, mm)
 
 
 def cmd_time(cfg, args):
@@ -264,11 +269,11 @@ def cmd_time(cfg, args):
     val = args.value
     if not val:
         if not sys.stdin.isatty():
-            print("Сейчас обновление идёт каждый день в %s (время сервера). Пример: telemix time 04:30" % cur)
+            print("Сейчас обновление идёт %s в %s (время сервера). Пример: telemix time 04:30" % (every(cfg), cur))
             return 0
         ui.banner("Telemix — время обновления")
-        print("\n  Сейчас обновление идёт каждый день в %s (время сервера: %s)." % (
-            cur, time.strftime("%H:%M %Z")))
+        print("\n  Сейчас обновление идёт %s в %s (время сервера: %s)." % (
+            every(cfg), cur, time.strftime("%H:%M %Z")))
         val = input("  Новое время ЧЧ:ММ (Enter — оставить %s): " % cur).strip() or cur
     t = valid_time(val)
     if not t:

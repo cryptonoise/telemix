@@ -5,7 +5,7 @@
 ### Свой плейлист RU-каналов с программой передач
 
 <p>
-  <img alt="версия" src="https://img.shields.io/badge/версия-0.14-2ea44f?style=for-the-badge">
+  <img alt="версия" src="https://img.shields.io/badge/версия-0.15-2ea44f?style=for-the-badge">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.8+-3776AB?style=for-the-badge&logo=python&logoColor=white">
   <img alt="Nginx" src="https://img.shields.io/badge/Nginx-009639?style=for-the-badge&logo=nginx&logoColor=white">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-VPS-FCC624?style=for-the-badge&logo=linux&logoColor=black">
@@ -98,7 +98,7 @@ curl -fsSL https://raw.githubusercontent.com/cryptonoise/telemix/main/telemix.sh
 
 ---
 
-## 🌙 Что происходит ночью
+## 🌙 Что происходит при обновлении (раз в 3 дня, ночью)
 
 1. 🔭 Поиск новых источников на GitHub: недостающие и новые каналы. Найденное пишется в `config/sources_found.txt` и `epg_sources_found.txt` и сразу используется.
 2. ✅ Проверяются только прежние потоки и ссылки, которых раньше не было. Если у канала мало рабочих потоков, ищется замена среди остальных.
@@ -107,7 +107,7 @@ curl -fsSL https://raw.githubusercontent.com/cryptonoise/telemix/main/telemix.sh
 
 Первая сборка при установке проверяет всё.
 
-## 🔭 Поиск новых источников (пункт 4)
+## 🔭 Поиск новых источников
 
 Выводит два полных списка — плейлистов и программ передач: всё, что уже есть (на сервере и в репозитории), и новое, без повторов. Его удобно целиком вставить в `sources.txt` на GitHub.
 
@@ -199,6 +199,12 @@ Telemix сам скачивает несколько источников про
 ## 🛠 Для разработки
 
 Код разложен по модулям в папке `tmx/`, `telemix.py` только запускает его. Тесты: `python3 -m unittest tests.test_telemix`. GitHub Actions на каждый пуш проверяет код и ставит Telemix на чистую машину.
+
+---
+
+## 🚫 Канал бесконечно подключается?
+
+Скопируйте его ссылку из `playlist_full.m3u` в `/opt/telemix/config/blocked.txt` и обновите плейлист: Telemix возьмёт другой поток.
 
 ---
 

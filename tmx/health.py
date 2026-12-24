@@ -85,10 +85,11 @@ def stability(state, url):
     return (2 if ratio >= 0.9 else 1 if ratio >= 0.6 else 0), (len(h) >= 4 and ratio < 0.5)
 
 
-def annotate(chans, state):
+def annotate(chans, state, horizon=26 * 3600):
     for ch in chans.values():
         for s in ch["streams"]:
-            s["token"] = token_state(s["url"])
+            s["token"] = token_state(s["url"], horizon=horizon)
+            s["slow"] = bool(s.get("bw") and s.get("speed") and s["speed"] * 1000 < s["bw"])
             s["stab"], s["flaky"] = stability(state, s["url"])
 
 
@@ -130,45 +131,51 @@ def snapshot(url, opts, cfg):
     return None
 
 
-def frames_static(raw, size=32 * 18, need=8):
-    """raw — подряд идущие серые кадры. True, если картинка не меняется."""
-    n = len(raw) // size
-    if n < need:
+PLAYER_UA = "ExoPlayerLib/2.19.1 (Linux;Android 13)"   # так представляется большинство плееров на Android
+HEAD = 768 * 1024      # начала куска хватает на первый (опорный) кадр
+
+
+def almost_still(a, b):
+    """Два кадра с разницей во времени: фон тот же (90% точек не изменились) — стоп-кадр или анимированная заглушка.
+    У живого эфира за 20-30 секунд меняется гораздо больше."""
+    if not a or len(a) != len(b):
         return False
-    first = raw[:size]
-    return all(sum(abs(a - b) for a, b in zip(first, raw[i * size:(i + 1) * size])) / size < 1.5 for i in range(1, n))
+    return sum(1 for x, y in zip(a, b) if abs(x - y) <= 6) >= 0.9 * len(a)
+
+
+def first_frame(data, ffmpeg_sem=None):
+    """Первый кадр куска видео, уменьшенный до 32x18 в оттенках серого (b'' — не получилось)."""
+    if not shutil.which("ffmpeg"):
+        return b""
+    try:
+        with tempfile.NamedTemporaryFile(prefix="telemix-seg-") as f:   # не через канал: ffmpeg читает не всё
+            f.write(data)
+            f.flush()
+            with (ffmpeg_sem or threading.BoundedSemaphore(1)):
+                out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", f.name, "-an",
+                                      "-frames:v", "1", "-vf", "scale=32:18,format=gray", "-f", "rawvideo", "pipe:1"],
+                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout
+        return out[:32 * 18] if len(out) >= 32 * 18 else b""
+    except (OSError, subprocess.SubprocessError):
+        return b""
 
 
 def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
-    """(отпечаток начала свежего сегмента, картинка неподвижна?)."""
+    """(отпечаток начала свежего куска, его первый кадр — только для основного потока канала)."""
+    look = look and not snap["enc"]
     try:
-        limit = cfg.i("deep_static_mb") * 1024 * 1024 if look else 65536
-        data, _ = _get(snap["segs"][-1], hdrs_from_opts(opts, cfg), max(limit, 65536), cfg.i("timeout"))
+        data, _ = _get(snap["segs"][-1], hdrs_from_opts(opts, cfg), HEAD if look else 65536, cfg.i("timeout"))
     except Exception:
-        return "", False
+        return "", b""
     if len(data) < 16384:
-        return "", False
-    digest = hashlib.md5(data[:65536]).hexdigest()
-    static = False
-    if look and not snap["enc"] and shutil.which("ffmpeg"):
-        try:
-            with tempfile.NamedTemporaryFile(prefix="telemix-seg-") as f:   # не через канал: ffmpeg читает не всё
-                f.write(data)
-                f.flush()
-                with (ffmpeg_sem or threading.BoundedSemaphore(1 << 20)):   # ffmpeg грузит процессор — не больше N сразу
-                    out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", f.name, "-an",
-                                          "-vf", "fps=2,scale=32:18,format=gray", "-frames:v", "12", "-f", "rawvideo",
-                                          "pipe:1"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout
-            static = frames_static(out)
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return digest, static
+        return "", b""
+    return hashlib.md5(data[:65536]).hexdigest(), first_frame(data, ffmpeg_sem) if look else b""
 
 
 def deep_check(cfg, chans, spin=None):
     """Убирает зависшие потоки и заглушки, подозрительные (стоп-кадр) опускает вниз.
     Возвращает (счётчики, множество плохих ссылок)."""
-    stats, bad = {"frozen": 0, "stub": 0, "static": 0}, {}
+    stats, bad = {"frozen": 0, "stub": 0, "static": 0, "player": 0}, {}
     todo = [(ch, i, s) for ch in chans.values() for i, s in enumerate(ch["streams"])
             if s.get("kind") == "hls" and not VOD_RX.search(s["url"])]
     if not cfg.b("deep_check") or not todo:
@@ -179,37 +186,48 @@ def deep_check(cfg, chans, spin=None):
     stamp = [0.0] * n
     ids = list(range(n))
 
+    early = [b""] * n   # кадр из первого снимка
+
     def snap_first(i):
-        r = snapshot(todo[i][2]["url"], todo[i][2].get("opts", []), cfg)
+        opts = todo[i][2].get("opts", [])
+        r = snapshot(todo[i][2]["url"], opts, cfg)
         stamp[i] = time.time()
+        if r and todo[i][1] == 0:
+            early[i] = segment_probe(r, opts, cfg, True, sem)[1]
         return r
 
-    def snap_second(i):   # у каждого потока между снимками выдерживаем полные deep_wait секунд
+    def snap_second(i):   # полные deep_wait секунд между снимками; представляемся уже как плеер
         left = wait - (time.time() - stamp[i])
         if left > 0:
             time.sleep(left)
-        return snapshot(todo[i][2]["url"], todo[i][2].get("opts", []), cfg)
+        opts = todo[i][2].get("opts", [])
+        if not any("user-agent" in o.lower() for o in opts):
+            opts = opts + ["#EXTVLCOPT:http-user-agent=" + PLAYER_UA]
+        return snapshot(todo[i][2]["url"], opts, cfg)
 
     first = pmap(snap_first, ids, workers, spin, "Проверка 1/3: первый снимок плейлистов")
     second = pmap(snap_second, ids, workers, spin,
                   "Проверка 2/3: повторный снимок (через %d с)" % wait)
     probes = pmap(lambda i: segment_probe(second[i], todo[i][2].get("opts", []), cfg, todo[i][1] == 0, sem)
-                  if second[i] else ("", False), ids, workers, spin,
-                  "Проверка 3/3: ищу заглушки и стоп-кадры")
+                  if second[i] else ("", b""), ids, workers, spin,
+                  "Проверка 3/3: сравниваю кадры, ищу заглушки")
     same = defaultdict(set)
     for (ch, _, _), (digest, _) in zip(todo, probes):
         if digest:
             same[digest].add(ch["key"])
-    for (ch, _, s), a, b, (digest, static) in zip(todo, first, second, probes):
+    for (ch, _, s), a, b, (digest, frame), before in zip(todo, first, second, probes, early):
         if not b:
+            if a:       # серверу отвечает, а «плееру» — нет: в Televizo был бы вечный повтор подключения
+                s["suspect"] = True
+                stats["player"] += 1
             continue
         if b["end"] and not RELAX_RX.search(ch.get("name", "")):
             bad[s["url"]] = "stub"          # у эфира нет конца: это фильм или заглушка
         elif digest and len(same[digest]) >= 3:
             bad[s["url"]] = "stub"          # одно и то же видео на трёх и более разных каналах
-        elif a and not b["end"] and 0 < b["target"] * 2.5 <= cfg.f("deep_wait") and (a["seq"], a["segs"]) == (b["seq"], b["segs"]):
+        elif a and not b["end"] and 0 < b["target"] * 2 <= cfg.f("deep_wait") and (a["seq"], a["segs"]) == (b["seq"], b["segs"]):
             bad[s["url"]] = "frozen"
-        elif static:
+        elif a and a["segs"][-1] != b["segs"][-1] and almost_still(before, frame):
             s["suspect"] = True
             stats["static"] += 1
     if len(bad) > max(10, len(todo) * 0.4):   # слишком много «плохих» — вероятнее сбой сети, чем потоков

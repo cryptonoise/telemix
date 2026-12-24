@@ -27,7 +27,7 @@ from urllib.request import urlopen
 
 
 
-VERSION = "0.14"
+VERSION = "0.15"
 
 
 # ----------------------------------------------------------------------------
@@ -91,6 +91,7 @@ DEFAULTS = {
     "domain": "",
     "scheme": "http",
     "update_time": "03:00",
+    "update_days": "3",
     "publish_dir": "/var/www/telemix",
     "workers": "40",
     "ffprobe_workers": "24",
@@ -503,11 +504,31 @@ def valid_time(text):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+def every(cfg):
+    n = max(1, cfg.i("update_days"))
+    return "каждый день" if n == 1 else "раз в %d %s" % (n, "дня" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "дней")
+
+
+def days_since_update():
+    """Сколько календарных дней прошло с последнего удачного обновления (None — его не было)."""
+    ts = (load_json(STATE_FILE, {}).get("last_ok") or {}).get("ts", "")
+    try:
+        return (datetime.now().date() - datetime.strptime(ts[:10], "%Y-%m-%d").date()).days
+    except ValueError:
+        return None
+
+
 def next_run(cfg):
     hh, mm = valid_time(cfg.s("update_time")) or (3, 0)
     now = datetime.now()
     nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    return nxt if nxt > now else nxt + timedelta(days=1)
+    if nxt <= now:
+        nxt += timedelta(days=1)
+    since = days_since_update()
+    if since is not None:
+        left = cfg.i("update_days") - since - (nxt.date() - now.date()).days
+        nxt += timedelta(days=max(0, left))
+    return nxt
 
 
 def human_delta(td):

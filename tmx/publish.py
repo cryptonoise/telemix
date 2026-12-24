@@ -9,7 +9,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from .base import (EPG_FILE, HISTORY_FILE, PL_FULL, PL_MAIN, REPORTS_DIR, STATE_FILE, VERSION, VERSIONS_DIR, atomic_write, human_delta, human_dur, log, next_run, now_str, save_json, short_url, table)
+from .base import (EPG_FILE, HISTORY_FILE, PL_FULL, PL_MAIN, REPORTS_DIR, STATE_FILE, VERSION, VERSIONS_DIR, atomic_write, every, human_delta, human_dur, log, next_run, now_str, save_json, short_url, table)
 from .playlist import GROUP_ORDER, categorize, load_canon, parse_m3u, translit
 
 
@@ -107,7 +107,7 @@ def status_text(cfg, state):
               "Последнее: %s — %s, заняло %s" % (last["ts"], "успешно" if good else last.get("status"),
                                                  human_dur(last.get("duration", 0))),
               "Следующее: %s (через %s)" % (nxt.strftime("%Y-%m-%d %H:%M"), human_delta(nxt - datetime.now())),
-              "Изменить время: telemix time (сейчас каждый день в %s, время сервера)" % cfg.s("update_time")]
+              "Изменить время: telemix time (сейчас %s в %s, время сервера)" % (every(cfg), cfg.s("update_time"))]
     if ok:
         lines += ["", "## Плейлист",
                   "Версия: %s (от %s)" % (state.get("published", "-"), ok["ts"]),

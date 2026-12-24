@@ -34,7 +34,7 @@ def download_epg(url, cfg, dest):
     return size
 
 
-def build_epg(cfg, chans, extra_urls, out_path):
+def build_epg(cfg, chans, extra_urls, out_path, spin=None):
     """Склеивает EPG из нескольких XMLTV-источников для найденных каналов."""
     urls = read_list_file("epg_sources.txt") + read_list_file("epg_sources_found.txt")
     for u in extra_urls[:8]:  # ссылки url-tvg из самих плейлистов — не больше 8
@@ -62,6 +62,8 @@ def build_epg(cfg, chans, extra_urls, out_path):
     t_to = time.strftime("%Y%m%d%H%M%S", time.localtime(time.time() + cfg.i("epg_days") * 86400))
     spool = tempfile.TemporaryFile()
     for si, url in enumerate(urls):
+        if spin:
+            spin.set("Скачиваю и сопоставляю программу", si + 1, len(urls))
         st = {"url": url, "ok": False, "channels": 0, "programmes": 0, "err": ""}
         stats["sources"].append(st)
         tmp = tempfile.NamedTemporaryFile(delete=False, prefix="epg-")

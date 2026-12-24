@@ -129,27 +129,48 @@ class Health(unittest.TestCase):
         self.assertEqual([x["n"] for x in streams],
                          ["hd-stable", "hd-weak", "sd-stable", "flaky", "drm", "static", "expired"])
 
-    def test_static_frames(self):
+    def test_almost_still(self):
         frame = bytes(range(256)) + bytes(320)
-        self.assertTrue(health.frames_static(frame * 10))
-        self.assertFalse(health.frames_static((frame + bytes(576)) * 5))
-        self.assertFalse(health.frames_static(frame * 3))
+        self.assertTrue(health.almost_still(frame, frame))
+        self.assertTrue(health.almost_still(frame, b"\xff" * 20 + frame[20:]))     # мелкая анимация
+        self.assertFalse(health.almost_still(frame, bytes(255 - x for x in frame)))
+        self.assertFalse(health.almost_still(b"", b""))
+
+    def test_dead_host_is_skipped(self):
+        from tmx import stream
+        old = stream._check
+
+        def fail(*a):
+            raise TimeoutError()
+        stream._check = fail
+        try:
+            res = stream.check_all([("http://dead.test/%d" % i, []) for i in range(30)], Cfg(), 1000)
+        finally:
+            stream._check = old
+        self.assertGreater(sum(r["err"] == "сервер не отвечает" for r in res.values()), 15)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "нужен ffmpeg")
 class StaticPicture(unittest.TestCase):
     """Настоящее видео: стоп-кадр и движущаяся картинка."""
 
-    def frames(self, source):
-        ts = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source, "-t", "6", "-c:v", "mpeg2video",
-                             "-f", "mpegts", "pipe:1"], capture_output=True, check=True, timeout=60).stdout
-        return subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", "fps=2,scale=32:18,format=gray",
-                               "-frames:v", "12", "-f", "rawvideo", "pipe:1"], input=ts, capture_output=True,
-                              check=True, timeout=60).stdout
+    def frame(self, *inputs, seek=0):
+        cmd = ["ffmpeg", "-v", "error"]
+        for i in inputs[0]:
+            cmd += ["-f", "lavfi", "-i", i]
+        cmd += inputs[1] + ["-ss", str(seek), "-t", "2", "-c:v", "mpeg2video", "-f", "mpegts", "pipe:1"]
+        ts = subprocess.run(cmd, capture_output=True, check=True, timeout=60).stdout
+        return health.first_frame(ts)
 
-    def test_detects_still_image(self):
-        self.assertTrue(health.frames_static(self.frames("color=c=blue:s=320x180:r=25")))
-        self.assertFalse(health.frames_static(self.frames("testsrc2=s=320x180:r=25")))
+    def test_animated_stub_and_live(self):
+        stub = (["color=c=blue:s=320x180:r=25", "color=c=white:s=30x30:r=25"],
+                ["-filter_complex", "overlay=x='mod(t*47,280)':y=70"])
+        self.assertTrue(health.almost_still(self.frame(*stub, seek=0), self.frame(*stub, seek=21)))
+        live = (["nullsrc=s=320x180:r=25,geq=lum='random(1)*255':cb=128:cr=128"], [])
+        a = self.frame(*live, seek=0)
+        b = self.frame(["color=c=white:s=320x180:r=25"], [])
+        self.assertTrue(a and b)
+        self.assertFalse(health.almost_still(a, b))
 
 
 class Update(unittest.TestCase):
@@ -190,6 +211,11 @@ class Update(unittest.TestCase):
                 f.write(base + "/list2.m3u  trusted\n")
             with open(os.path.join(home, "config", "telemix.conf"), "a", encoding="utf-8") as f:
                 f.write("\nfinder_daily = no\n")
+            skip = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "update", "--nightly"], env=env,
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual((skip.returncode, checked()), (0, first), "в тот же день ночной запуск пропускается")
+            with open(os.path.join(home, "config", "telemix.conf"), "a", encoding="utf-8") as f:
+                f.write("\nupdate_days = 0\n")
             run = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "update", "--nightly"], env=env,
                                  capture_output=True, text=True, timeout=240)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

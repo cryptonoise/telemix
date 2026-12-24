@@ -187,7 +187,10 @@ def _check(url, opts, cfg, sample, r):
     r["ok"] = True
 
 
-def check_stream(url, opts, cfg, sample, deadline_all, sems, sems_lock):
+DEAD_HOST = 6     # столько сетевых отказов подряд без единого ответа — остальные ссылки сервера не ждём
+
+
+def check_stream(url, opts, cfg, sample, deadline_all, sems, sems_lock, hosts=None):
     r = {"ok": False, "err": "", "kind": "", "lat": 0, "speed": 0, "res": "", "h": 0, "bw": 0,
          "ts": int(time.time())}
     if time.time() > deadline_all:
@@ -196,11 +199,22 @@ def check_stream(url, opts, cfg, sample, deadline_all, sems, sems_lock):
     host = urlparse(url).hostname or ""
     with sems_lock:
         sem = sems.setdefault(host, threading.Semaphore(cfg.i("per_host_limit")))
+    hosts = {} if hosts is None else hosts
     with sem:
+        with sems_lock:
+            good, dead = hosts.setdefault(host, [0, 0])
+        if not good and dead >= DEAD_HOST:
+            r["err"] = "сервер не отвечает"
+            return r
         try:
             _check(url, opts, cfg, sample, r)
         except Exception as e:
             r["ok"], r["err"] = False, err_str(e)
+        with sems_lock:
+            if r["ok"] or r["err"].startswith("HTTP"):
+                hosts[host][0] += 1
+            elif r["err"].startswith(("timeout", "dns", "refused", "reset", "conn")):
+                hosts[host][1] += 1
     return r
 
 
@@ -217,13 +231,13 @@ def check_all(items, cfg, sample, label="проверка", spin=None):
             order.append(q.pop(0))
             if not q:
                 queues.remove(q)
-    results, sems, sems_lock = {}, {}, threading.Lock()
+    results, sems, sems_lock, hosts = {}, {}, threading.Lock(), {}
     deadline_all = time.time() + cfg.i("max_run_minutes") * 60
     total, done, step = len(order), 0, max(1, len(order) // 10)
     started = last_shown = time.time()
     log.info("%s: %d потоков, %d параллельно", label, total, cfg.i("workers"))
     with ThreadPoolExecutor(max_workers=cfg.i("workers")) as ex:
-        futs = {ex.submit(check_stream, u, o, cfg, sample, deadline_all, sems, sems_lock): u for u, o in order}
+        futs = {ex.submit(check_stream, u, o, cfg, sample, deadline_all, sems, sems_lock, hosts): u for u, o in order}
         for f in as_completed(futs):
             results[futs[f]] = f.result()
             done += 1

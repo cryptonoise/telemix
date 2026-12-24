@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.14"
+VERSION="0.15"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -643,7 +643,7 @@ ask_params() {
       bad "«$d» не похоже на домен. Пример: tv.example.com"; d=""
     done
     while true; do
-      tt="$(ask "Во сколько обновлять каждый день (ЧЧ:ММ, время сервера)" "$t")"
+      tt="$(ask "Во сколько обновлять (раз в 3 дня, ЧЧ:ММ, время сервера)" "$t")"
       if t="$(norm_time "$tt")"; then break; fi
       bad "Введите время в формате ЧЧ:ММ, например 03:00"; t="03:00"
     done
@@ -660,7 +660,7 @@ ask_params() {
   case "$MOM" in yes|no) ;; 1|y|да) MOM=yes ;; *) MOM=no ;; esac
   printf '\n'
   info "Домен:        $DOMAIN"
-  info "Обновление:   каждый день в $UPD_TIME (время сервера)"
+  info "Обновление:   раз в 3 дня в $UPD_TIME (время сервера)"
   info "Для мамы:     $( [ "$MOM" = yes ] && echo "создать категорию" || echo "не создавать" )"
   info "HTTPS:        $( [ "$HTTPS_MODE" = no ] && echo "отключён" || echo "автоматически, Let's Encrypt (без e-mail)" )"
   info "Папки:        $INSTALL_DIR, публикация $WWW_DIR"
@@ -671,7 +671,7 @@ ask_params() {
 do_setup() {
   STAGE_N=0
   banner "Telemix $VERSION — $( [ "$INSTALLED" = 1 ] && echo "настройка" || echo "установка" )"
-  printf '\n  Сам собирает плейлист RU-каналов с программой передач и обновляет его каждый день.\n'
+  printf '\n  Сам собирает плейлист RU-каналов с программой передач и обновляет его раз в 3 дня.\n'
   printf '  Другие сайты на сервере не затрагиваются: Nginx — только свой файл конфигурации.\n'
   if [ "$HAVE_TTY" = 1 ] && [ "$ASSUME_YES" = 0 ] && [ "$INSTALLED" = 0 ]; then ask "Нажмите Enter, чтобы начать" "" >/dev/null; fi
   ask_params
@@ -780,12 +780,12 @@ update_sources() {   # свежие списки из репозитория; п
     fi
     rm -f "$tmp"
   done
-  info "Изменения подхватит ближайшее обновление плейлиста (пункт 2 или ночью)."
+  info "Изменения подхватит ближайшее обновление плейлиста (пункт «Обновить плейлист» или по расписанию)."
 }
 
 find_sources() {
   [ -f "$REPO_DIR/telemix.py" ] && grep -q '_find-sources' "$REPO_DIR/telemix.py" || {
-    warn "в установленной версии поиска ещё нет — сначала обновите программу (пункт 1)"; return 0; }
+    warn "в установленной версии поиска ещё нет — сначала обновите программу "; return 0; }
   trap : INT        # Ctrl+C останавливает только поиск, а не меню
   if [ "$HAVE_TTY" = 1 ]; then tx _find-sources <&3 || warn "поиск завершился с ошибкой"
   else tx _find-sources || warn "поиск завершился с ошибкой"; fi
@@ -813,25 +813,28 @@ show_menu() {
     if [ "$upd" = 1 ]; then printf '  Доступна:     %s%s%s  ← можно обновить\n' "$C_G" "$newest" "$C_N"
     else printf '  Версия:       последняя\n'; fi
     printf '\n'
-    [ "$upd" = 1 ] && printf '   %s1%s  Обновить Telemix до версии %s\n' "$C_B" "$C_N" "$newest"
-    printf '   %s2%s  Обновить плейлист\n' "$C_B" "$C_N"
-    printf '   %s3%s  Обновить источники (списки плейлистов, программ и «Для мамы» из репозитория)\n' "$C_B" "$C_N"
-    printf '   %s4%s  Найти новые источники\n' "$C_B" "$C_N"
-    printf '   %s5%s  Изменить настройки (домен, время, «Для мамы», HTTPS)\n' "$C_B" "$C_N"
-    printf '   %s6%s  Служебные команды\n' "$C_B" "$C_N"
-    printf '   %s7%s  Удалить всё, что создал скрипт\n' "$C_B" "$C_N"
+    local -a acts=() names=()
+    if [ "$upd" = 1 ]; then acts+=(upgrade); names+=("Обновить Telemix до версии $newest"); fi
+    acts+=(playlist sources find settings help remove)
+    names+=("Обновить плейлист" "Обновить источники (списки плейлистов, программ и «Для мамы» из репозитория)"
+            "Найти новые источники" "Изменить настройки (домен, время, «Для мамы», HTTPS)" "Служебные команды"
+            "Удалить всё, что создал скрипт")
+    local i
+    for i in "${!names[@]}"; do printf '   %s%d%s  %s\n' "$C_B" "$((i + 1))" "$C_N" "${names[$i]}"; done
     printf '   %s0%s  Выход\n\n' "$C_B" "$C_N"
     choice="$(ask "Ваш выбор" "0")"
     case "$choice" in
-      1) if [ "$upd" = 1 ]; then do_upgrade; return; else warn "Обновления нет: у вас последняя версия"; fi ;;
-      2) update_playlist; return ;;
-      3) update_sources; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
-      4) find_sources; return ;;     # после поиска скрипт завершается
-      5) do_setup; return ;;
-      6) show_commands; printf '\n'; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
-      7) do_uninstall; return ;;
       0|"") printf '\n'; return ;;
-      *) warn "Нет такого пункта: $choice" ;;
+    esac
+    if ! [[ "$choice" =~ ^[1-9]$ ]] || [ "$choice" -gt "${#acts[@]}" ]; then warn "Нет такого пункта: $choice"; continue; fi
+    case "${acts[$((choice - 1))]}" in
+      upgrade)  do_upgrade; return ;;
+      playlist) update_playlist; return ;;
+      sources)  update_sources; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
+      find)     find_sources; return ;;     # после поиска скрипт завершается
+      settings) do_setup; return ;;
+      help)     show_commands; printf '\n'; ask "Нажмите Enter, чтобы вернуться в меню" "" >/dev/null ;;
+      remove)   do_uninstall; return ;;
     esac
   done
 }
