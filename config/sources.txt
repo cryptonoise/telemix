@@ -8,6 +8,9 @@
 # Строки с # игнорируются. После правки файла ничего перезапускать не нужно.
 # ============================================================================
 
+# Агрегатор плейлистов (сам обходит страницы и выбирает рабочие)
+m3u.su min_online=50
+
 # Готовые плейлисты RU-каналов
 https://ngrch.github.io/iptv/ru.m3u  trusted
 https://ngrch.github.io/iptv/ru_full.m3u  trusted
@@ -48,8 +51,6 @@ https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/k%C3%B6
 https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/kgd_k%C3%B6nigsberg.m3u
 https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/klg_kgd_K%C3%B6nigsberg.m3u
 https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/SZFO_CFO_Ru.m3u
-m3u.su
-
 https://raw.githubusercontent.com/AVB2055/IPTV1/main/AVBTV.m3u8
 https://raw.githubusercontent.com/Phoenix89S/Mir-IpTV-Ru-/main/Super_RTRS_2026.m3u
 https://raw.githubusercontent.com/Alwwex/Gutu/main/Alwwex_Gutu_N.m3u8
@@ -70,13 +71,59 @@ https://raw.githubusercontent.com/maklarenm-ux/iptv-russia/main/IPTVru_main1.m3u
 https://raw.githubusercontent.com/Alexander2045820/GoodTV/main/GoodTV/GoodTV.m3u
 https://raw.githubusercontent.com/CATIOR/IPTV-RU-merged/main/config/seed_original.m3u
 https://raw.githubusercontent.com/azikaz808-droid/my-tv-playlist/main/playlist/my_tv_clean.m3u
+https://raw.githubusercontent.com/anarabbasov2010-eng/AZ-RU-IPTV-Hub/main/playlists/russia.m3u
+https://raw.githubusercontent.com/anarabbasov2010-eng/AZ-RU-IPTV-Hub/main/playlists/russian-language.m3u
+https://raw.githubusercontent.com/denisskashin/iptv/main/tv/children.m3u
+https://raw.githubusercontent.com/AvedEd/russia-iptv/main/output/russia.m3u
+https://raw.githubusercontent.com/AvedEd/russia-iptv/main/output/all.m3u
+https://raw.githubusercontent.com/AvedEd/russia-iptv/main/output/best.m3u
+https://raw.githubusercontent.com/PyC7aM/IPTV/main/RUTV.m3u8
+https://raw.githubusercontent.com/slava-67/TV/IPTV/kids.m3u
+https://raw.githubusercontent.com/JekaLich/smtk/main/TV.m3u
+https://raw.githubusercontent.com/AvedEd/russia-iptv/main/output/fhd.m3u
+https://raw.githubusercontent.com/alexsded/sport/main/free-sport.m3u8
+https://raw.githubusercontent.com/doms9/iptv/default/M3U8/base.m3u8
+https://raw.githubusercontent.com/doms9/iptv/default/M3U8/TV.m3u8
+https://raw.githubusercontent.com/doms9/iptv/default/M3U8/kodi.m3u8
+https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_poland.m3u8
+https://raw.githubusercontent.com/Phoenix89S/IpTV_playlist_2026Ru/main/34tv.m3u
+https://raw.githubusercontent.com/Phoenix89S/IpTV_playlist_2026Ru/main/8.m3u
+https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/100_plus.m3u
+https://raw.githubusercontent.com/slava-67/TV/IPTV/tva.m3u
+https://raw.githubusercontent.com/slava-67/TV/IPTV/tva2.m3u
+https://raw.githubusercontent.com/kilirushi/iptv/master/pl.m3u
+https://raw.githubusercontent.com/suzustv-create/IPTV/main/PeersTV.m3u
+https://raw.githubusercontent.com/anarabbasov2010-eng/AZ-RU-IPTV-Hub/main/playlists/full-hd.m3u
+https://raw.githubusercontent.com/Phoenix89S/Mir-IpTV-Ru-/main/Mego.m3u
+https://raw.githubusercontent.com/anarabbasov2010-eng/AZ-RU-IPTV-Hub/main/playlists/hd.m3u
+https://raw.githubusercontent.com/anarabbasov2010-eng/AZ-RU-IPTV-Hub/main/playlists/movies.m3u
+https://raw.githubusercontent.com/AvedEd/russia-iptv/main/output/russia-hd.m3u
+https://raw.githubusercontent.com/anarabbasov2010-eng/AZ-RU-IPTV-Hub/main/playlists/kids.m3u
+https://raw.githubusercontent.com/anarabbasov2010-eng/AZ-RU-IPTV-Hub/main/playlists/news.m3u
+https://raw.githubusercontent.com/AvedEd/russia-iptv/main/output/russia-backup.m3u
+https://raw.githubusercontent.com/KaneenApp/NeuroSources/main/m3u/serv3.m3u
+https://raw.githubusercontent.com/slawa99-prog/sv-iptv/main/expanded-preview.m3u
+https://raw.githubusercontent.com/Viktor792-S/iptv-de-ru-TV/main/Deutsch_Russisch_IBO_geprueft.m3u
+https://raw.githubusercontent.com/Viktor792-S/iptv-de-ru-TV/main/Deutsch_Russisch_IBO_optimiert.m3u
+https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/playlist_clean.m3u
+https://raw.githubusercontent.com/amikdn/amikdn.github.io/main/tv.m3u
+https://raw.githubusercontent.com/CATIOR/IPTV-RU-merged/main/merged_jellyfin.m3u
+https://raw.githubusercontent.com/substanc1/iptv-russia/main/streams/ru_zabava.m3u
+https://raw.githubusercontent.com/slava-67/TV/IPTV/tva7.m3u
+https://raw.githubusercontent.com/Boroveev/tv-playlist/main/ru.m3u8
+https://raw.githubusercontent.com/slawa99-prog/sv-iptv/main/harvest-candidates-2026-11-17-01.m3u
+https://raw.githubusercontent.com/andrey4100/iptv/main/playlist.m3u
+https://raw.githubusercontent.com/Phoenix89S/IpTV_playlist_2026Ru/main/cgt.m3u
+https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/playlist%283%29.m3u8
+https://raw.githubusercontent.com/dimasuhum/dimasuhum.github.io/master/xml/playlist%284%29.m3u8
+https://raw.githubusercontent.com/Phoenix89S/Mir-IpTV-Ru-/main/mos.m3u
+https://raw.githubusercontent.com/AvedEd/russia-iptv/main/output/russia-best.m3u
+https://raw.githubusercontent.com/AvedEd/russia-iptv/main/output/russia-fhd.m3u
+https://raw.githubusercontent.com/anarabbasov2010-eng/AZ-RU-IPTV-Hub/main/playlists/all.m3u
+https://raw.githubusercontent.com/slawa99-prog/sv-iptv/main/harvest-candidates-2026-11-17-02.m3u
+https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/k%C3%B6nig.m3u
+https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/kgd_k%C3%B6nigsberg.m3u
+https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/klg_kgd_K%C3%B6nigsberg.m3u
+https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/SZFO_CFO_Ru.m3u
 
 
-# Региональные
-https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/k%C3%B6nig.m3u  trusted
-https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/kgd_k%C3%B6nigsberg.m3u  trusted
-https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/klg_kgd_K%C3%B6nigsberg.m3u  trusted
-https://raw.githubusercontent.com/findmydevice364-hub/Iptv-ru-full2/main/SZFO_CFO_Ru.m3u  trusted
-
-# Агрегатор плейлистов (сам обходит страницы и выбирает рабочие)
-m3u.su min_online=50
