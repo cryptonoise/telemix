@@ -12,6 +12,19 @@ from .base import conf_path, log
 ATTR_RE = re.compile(r'([\w\-\.]+)="([^"]*)"')
 
 
+# запятая внутри SVG-логотипа или User-Agent без кавычек не должна становиться названием
+DIRTY_NAME_RX = re.compile(r"""[<>]|=["']|["']\s*,|group-title|tvg-|like Gecko|q_auto""")
+
+
+def extinf_name(rest, bare):
+    """Название из строки #EXTINF: всё после первой запятой вне атрибутов, а если там мусор — после последнего атрибута."""
+    name = bare.split(",", 1)[1].strip() if "," in bare else bare.strip()
+    if DIRTY_NAME_RX.search(name):
+        cuts = list(re.finditer(r"""["'>]\s*,""", rest))
+        name = rest[cuts[-1].end():] if cuts else rest.rsplit(",", 1)[-1]
+    return re.sub(r"^[\s.]*(?:RU\s+(?=\S))?", "", name).strip()
+
+
 DRM_URL_RX = re.compile(r"[/?&._-]drm|widevine|clearkey|playready|fairplay", re.I)
 
 
@@ -37,12 +50,12 @@ def parse_m3u(text):
             rest = m.group(1) if m else ""
             attrs = dict(ATTR_RE.findall(rest))
             bare = ATTR_RE.sub("", rest)
-            name = bare.split(",", 1)[1].strip() if "," in bare else bare.strip()
+            name = extinf_name(rest, bare)
             cur = {
                 "name": name or attrs.get("tvg-name", ""),
                 "tvg_name": attrs.get("tvg-name", ""),
                 "tvg_id": attrs.get("tvg-id", ""),
-                "logo": attrs.get("tvg-logo", ""),
+                "logo": attrs.get("tvg-logo", "") if re.match(r"https?://[^\s\"'<>]+$", attrs.get("tvg-logo", "")) else "",
                 "group": attrs.get("group-title", ""),
                 "lang": attrs.get("tvg-language", ""),
                 "country": attrs.get("tvg-country", ""),
@@ -86,9 +99,18 @@ BRACKET_RE = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
 SHIFT_RE = re.compile(r"\+\s?(\d{1,2})(?!\d)")
 
 
+def unify(name):
+    """«4.1.17 НТВ» → «НТВ», «минимакс-боевик» → «MM боевик», «Дума ТВ — вариант 5», «Твоё ТВ v3», «ТНТ 50»."""
+    s = re.sub(r"^\s*\d{1,3}\.(?:\d{1,3}\.?)*\s+(?=\S)", "", name)
+    s = re.sub(r"^STUB\s*\|\s*\w+\s*\|\s*", "", s)
+    s = re.sub(r"^минимакс[-\s]+", "MM ", s, flags=re.I)
+    s = re.sub(r"venera\.tv", "Venera", s, flags=re.I)
+    return re.sub(r"(?i)\s*[—-]?\s*вариант \d+|\s+v\d$|\s+FD$|(?<=\S)\s+50$", "", s).strip() or name
+
+
 def clean_name(name):
     """Красивое имя: без [Geo-blocked], (1080p), HD и т.п., но с часовым сдвигом (+2)."""
-    s = name.strip()
+    s = unify(name.strip())
     shift = SHIFT_RE.search(s)
     s = BRACKET_RE.sub(" ", s)
     s = QUALITY_RE.sub(" ", s)
@@ -102,6 +124,7 @@ def clean_name(name):
 
 def norm_key(name):
     """Ключ для сопоставления: регистр, ё, скобки, HD и пунктуация не важны."""
+    name = unify(name)
     s = name.lower().replace("ё", "е")
     shift = SHIFT_RE.search(s)
     s = BRACKET_RE.sub(" ", s)
@@ -320,6 +343,12 @@ HEURISTICS = [
     ("Международные", r"международ|international|белорус|беларус|belarus|казах|kazakh|узбек|uzbek|армен|armen|"
                       r"азербайдж|azerb|груз|georgia|молдов|moldov|украин|ukrain|латв|литв|эстон|кыргыз|таджик|"
                       r"туркмен|прибалт|baltic"),
+    # запасные правила для «семейств» каналов, у которых в названии нет жанра
+    ("Кино", r"^(kernel|goldline|uz|kbc|квс|mm|vf|strahtv|bcu|venera|oasis|gb|ditv|liberty|cineman|yosso|veles|cinerama)(?![a-z])|"
+             r"^зал \d|кинозал|vhs|видеокассет|страшное|шокирующее|dosug|премьера"),
+    ("Региональные", r"волжский|глазов|армавир|ижевск|евпатория|керчь|губернск|телплюс|astrahan|afontovo|vetta|dmitry|"
+                     r"тюмен|нижн|самара|сургут|абакан|чуваш"),
+    ("Религия", r"воскресение|град петров|благосфера"),
 ]
 
 
@@ -357,7 +386,18 @@ VOD_RX = re.compile(r"rtbcdn\.ru/hls-vod/", re.I)
 REGION_URL_RX = re.compile(r"/region/|rt-[a-z]+-[a-z]+-htlive|CH_R\d\d_|vgtrk/(?!0/)", re.I)
 
 
-FILM_URL_RX = re.compile(r"\.(mp4|mkv|avi|mov)(\?|$)", re.I)
+FILM_URL_RX = re.compile(r"\.(mp4|mkv|avi|mov)(\?|$)|/(film|multfilm)/|anwap\.|kinoleha\.net", re.I)
+# веб-камеры и порно-сайты — это не телеканалы
+NOT_TV_URL_RX = re.compile(r"devnet\.rs|iluki\.ru|telko\.ru|indikom\.ru|sibmf\.ru|forpost96|kirzhachtelecom|fpst\.ru|"
+                           r"snerpa\.is|webcamera|1000eyes|camaras|/cams?/|webcam|adultiptv|redtraffic", re.I)
+NOT_CHANNEL_RX = re.compile(
+    r"[<>]|=[\"']|^канал\s*\d+(\s+[а-яa-z])?$|^кинопремьера\s*(— tinyurl\s*)?\d{3,}$|неизвестный поток|m3u8|[\u1200-\u137f\u16a0-\u16ff]|^russian( r)?$|"
+    r"великие луки -|аэропорт|площадь свободы|стена плача|ж/д вокзал|"
+    r"^(белград|испания|ставрополь|мытищи|киржач|озерск|назарово|верхняя салда|исландия|венгрия|греция)\s*\d+$|"
+    r"(?-i:(?<![A-Za-z])(KZ|TJ|BG)(?![A-Za-z]))|галичина|громадське|асыл арна|^хабар(?![а-я])|ала-тоо|madaniat|чахоннамо|"
+    r"сафина|синамо|варзиш|дания|бельгия|словения|люксембург|🇪🇸|^(lnk|lrt( plius)?|trt 2|taivas tv7|vistel tv|ocko.*|óčко.*|"
+    r"rtl .*|dunyo .*)$|^(прямий|перший( кабельний)?|тет|стб|нта|рада|сонце|рибалка|новий канал|плюсплюс|оце|нтн|тва|еко tv|"
+    r"ескулап tv|интер\+?|малятко tv|к[12]|ск1|сk1)$", re.I)
 YEAR_RX = re.compile(r"[\(\[](19[3-9]\d|20[0-4]\d)[\)\]]")   # «Название фильма (2024)»
 RELAX_RX = re.compile(r"релакс|природ|пейзаж|камин|аквариум|океан|животн|закат|красот|птиц|relax|nature|landscape|"
                       r"animals|ambient|(?<![\w])[48]k(?![\w])|60 ?fps", re.I)
@@ -365,23 +405,85 @@ RELAX_RX = re.compile(r"релакс|природ|пейзаж|камин|акв
 
 def bad_name(name):
     """Не канал: мусорная надпись, название без единой буквы (кроме «360») или фильм с годом."""
-    if JUNK_RX.search(name) or YEAR_RX.search(name):
+    if JUNK_RX.search(name) or YEAR_RX.search(name) or NOT_CHANNEL_RX.search(unify(name)):
         return True
     return not re.search(r"[A-Za-zА-Яа-яЁё]", name) and not name.strip().startswith("360")
 
 
 def is_film(name, url):
     """Плейлист-фильм или запись вместо прямого эфира: файл видео либо VOD, не похожий на «релакс»."""
-    return bool(FILM_URL_RX.search(url) or (VOD_RX.search(url) and not RELAX_RX.search(name)))
+    return bool(FILM_URL_RX.search(url) or NOT_TV_URL_RX.search(url) or (VOD_RX.search(url) and not RELAX_RX.search(name)))
 
 
 # Точные поправки категорий (главнее categories.conf и channels.conf, но слабее ваших правил в rules.conf)
 OVERRIDES = [(g, re.compile(rx, re.I)) for g, rx in (
     ("Кулинария и дом", r"аппетитн"),
     ("Детские", r"^мама$|k?srlson|губка боб|спанч ?боб|утиные истории|симпсон|супер ?крылья|том и джерри|"
-                r"ч[её]рный плащ|щенячий патруль|рик и морти"),
+                r"ч[её]рный плащ|щенячий патруль|рик и морти|фиксики|смешарики|барбоскины|маша и медведь|пеппа|смурфик|"
+                r"простоквашино|чип и д[еэ]|аладдин|ну,? погоди|лунтик|винкс|венера губка|ералаш|союзмульт"),
     ("Юмор", r"vf юмор"),
+    ("Радио", r"серебряный дождь|^благовестие$"),
 )]
+
+
+# Второй слой: что делать с каналом, который не попал ни в одно правило (вместо «Разное»). Порядок важен.
+AUDIO_URL_RX = re.compile(r"\.(mp3|aac|aacp)(\?|$)|icecast|hostingradio|radioheart|myradio24|gpmradio|amgradio|"
+                          r"emgsound|:\d{4}/(radio|stream|live|;|128|256|320)", re.I)
+FALLBACK = [(g, re.compile(rx, re.I)) for g, rx in (
+    ("Авто и мото", r"avto|(?<![а-я])авто(?![а-я])"),
+    ("Сериалы и мелодрамы", r"^нтв (пять минут|скорая|пёс|балабол|шеф|первый отдел|невский)"),
+    ("Музыкальные", r"танец"),
+    ("Развлекательные", r"klukva|клюква|про100"),
+    ("Международные", r"^нтв мир|^вильнюс|^ртр|планета|евразия|^россия$|international"),
+    ("Релакс и природа 4K", r"^камин$|аквариум"),
+    ("Радио", r"сектор - |^мята|зайчата|италия|старое|ясенбит|^шок$|хайп|настроения|пассаж|гордость|вышка|калина красная|"
+              r"радио|radio|(?<![a-zа-я])(fm|фм|am|укв)(?![a-zа-я])"),
+    ("Спортивные", r"окко event|match!|матч|спорт|sport|espn|(?<![a-z])(nhl|wwe|mma|upl)(?![a-z])|megogo|поединок|^удар$|"
+                   r"^старт|start triumf|^игра$|^мяч$"),
+    ("Детские", r"мульт|детск|мамонт|малыш|сказк|кроха|^о!$|типтоп|чижик|уникум|пингвин|^ani$|carousel|duck|gulli|niknik|"
+                r"smile|смайл|solnce|^солнце$|sumiko|supergeroi|супергерои|cartoon|картун|detskoe|радость моя|"
+                r"капитан фантастика|шалун|тооку|фантик|рыжий|лёва|плюс минус|волк и заяц|барашек|ребят"),
+    ("Новости", r"(?<![a-z])(cnn|dw|nhk|rtvi|cgtn)(?![a-z])|russia ?today|russia-24|^rt[дd]?$|новост|news|инфоканал|^м24|"
+                r"соловьев|соловьёв|центральное телевидение|вместе-рф|vmeste|дума|говорит москва|govorit|осн тв|белсат|"
+                r"красная линия|лдпр|novorossiya|новороссия|oplot|оплот|^life$|свобода"),
+    ("Музыкальные", r"music|муз|^mcm|bridge|hits|(?<![a-z])(viva|a1|mtv)(?![a-z])|шансон|shanson|жара|жар птица|dance|танц|"
+                    r"russian mix|songtv|song tv|lя mинор|maidan|one by|fresh russian|страна$|союзный|quadro|деep|"
+                    r"trance|clubbing|^mix$|kronehit|мелоди|русские песни|волна|jazz|джаз|блюз|рекорд|высоцкий|о2тв|dj "),
+    ("Документальные", r"doc(?![a-z])|док(?![а-я])|великая отечественная|день победы|den pobedy|pobeda|патриот|отчизна|"
+                       r"полет|ратник|прнк|доку|терра|оружие|легенда|мир ехо|"
+                       r"explorers|da vinci|да винчи|brics|^время|vremya|вторая мировая|совершенно секретно|вопросы и ответы"),
+    ("Познавательные", r"наук|научпоп|егэ|образоват|мособр|просвещ|univer|моя стихия|мир вокруг|кто есть кто|кто куда|zoo|"
+                       r"зоо|animal|живая планета|неизвестная|фауна|кормушка|космо|морской|конный|дайвинг|viju explore|"
+                       r"viju\+? planet|big planet|моя планета|аква|ключ|наследие"),
+    ("Путешествия", r"travel|туриста|твтур|точка отрыва|поехали|тревел|приключен|^rtg|море"),
+    ("Кулинария и дом", r"кулинар|kulinar|telecafe|телекафе|вкус|еда|home|дом(?!.*кино)|hgtn|соток|загородн|усадьба"),
+    ("Здоровье", r"здоров|доктор|fashion|luxury|бьюти|женский журнал"),
+    ("Телемагазины", r"leomax|magnat|магнат|yuvelirochka|ювелир|moy mir|shop"),
+    ("Бизнес и финансы", r"rbk|рбк|бизнес"),
+    ("Религия", r"spas|спас|soyuz|союз(?!мульт|ный)|вера|благ|tbn|тбн|angel tv|hope|надежда|небеса|tsargrad|три ангела|"
+                r"глас|радонеж|тв мана"),
+    ("Охота и рыбалка", r"охот|рыбал|трофей"),
+    ("Сериалы и мелодрамы", r"serial|сериал|series|dizi|мелодрам|романт|лавстори|великолепный век|турецк|латиноамерик|"
+                            r"тайны следствия|amedia|amazon|fox life|^love"),
+    ("Детективы", r"детектив|detective|крот|карпов|братаны|коломбо|зал суда|милиц|crime|мафия"),
+    ("Юмор", r"(?<![a-zа-я])(квн|kvn)(?![a-zа-я])|юмор|комед|анекдот|камеди"),
+    ("Кино", r"кино|kino|movie|film|фильм|cinema|боевик|драм|фантаст|фэнтези|ужас|horror|scream|триллер|нуар|вестерн|"
+             r"блокбастер|бестселлер|премиальн|арсенал|шедевр|viju|tv ?1000|tv ?21|тв 21|fox|(?<![a-z])(fx|dc|marvel|a2|а2)(?![a-z])|"
+             r"apple tv|epic media|star |start |rutube tv|sky high|video|vhs|вселенная|властелин|гарри|звездные|чебур|"
+             r"clarity|liberty|kli |kinowalk|_live|кадр |kbc|квс|байки из склепа|громовы|репка|ольга|страх|ряд$|аморал|анжелика|"
+             r"монстры|все в одном|у края|эквилибриум|м[12]$|осп|осторожно|индийск|indiy|корейск|немецк|азиатск|экраниз|экшн|приключенч|"
+             r"триколор|зал |сапфир|русский роман|^роман|наше|любимое|остросюж"),
+    ("Развлекательные", r"2[xх]2|^7tv|суббота|subbota|^u$|^ю$|шоу|show|супер|ты супер|своё|дикарка|игрун|тоха|milash|милаш"),
+    ("Региональные", r"\d+ канал|канал \d+|^360|отс|ртс|наши города|нск|к16|тнр|япервый|стс прима|тивиси|тномер|тдк|родной канал|"
+                     r"эхо|ветта|рифей|tamyr|tavriya|telplus|sochi|tv centr|большой эфир|тв[ -]|[ -]тв$|(?<![a-z])tv$|трк|телеканал|отв|твк|нтк|гтрк|24$|область|губерни|"
+                     r"мордов|удмурт|башк|татар|чăваш|якут|бурят|хузур|шория|кузбасс|приморск|панорама|обком|импульс|"
+                     r"^город|вариант|аверс|ариранг|афонтово|ашкадар|борнео|бруклин|весна|визави|вильнюс|волга|восток|"
+                     r"гамаюн|гис|данцер|данилов|девят|десят|диполь|донбас|квант|кварц|комета|луч|матур|муром|надым|"
+                     r"образ|сок тв|сочи|спутник|сталь|туапсе|юнит|ялта|яснае"),
+)]
+
+
+URL_GROUPS = (("Кино", re.compile(r"kinowalk\.", re.I)),)     # любительские киноканалы с произвольными именами
 
 
 def categorize(ch, rules):
@@ -418,6 +520,14 @@ def categorize(ch, rules):
                 return g
     if any(REGION_URL_RX.search(s.get("url", "")) for s in ch["streams"]):
         return "Региональные"
+    if any(AUDIO_URL_RX.search(x.get("url", "")) for x in ch.get("streams", [])[:1]):
+        return "Радио"
+    for group, rx in URL_GROUPS:
+        if any(rx.search(x.get("url", "")) for x in ch.get("streams", [])[:1]):
+            return group
+    for group, rx in FALLBACK:
+        if rx.search(name):
+            return group
     return "Разное"
 
 

@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """Telemix: фильтры, склейка дублей, отбор лучших потоков."""
+import os
 import re
 import shutil
 import subprocess
 from collections import Counter
 from collections import defaultdict
 
-from .base import log, pmap
+from .base import DEFAULT_CONF_DIR, log, pmap
 from .health import EXPIRED, EXPIRING, token_state
 from .playlist import REGIONS, bad_name, clean_name, is_film, read_list_file, is_drm, loose_key, name_height_hint, norm_key
 from .stream import ffprobe_resolution, hdrs_from_opts, stream_score
@@ -259,6 +260,16 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
     per_src = [{"entries": 0, "unique": 0} for _ in src_results]
     ru_filter = cfg.b("ru_filter")
     blocked = read_list_file("blocked.txt")
+    shared = os.path.join(DEFAULT_CONF_DIR, "blocked.txt")     # общий список из репозитория действует всегда
+    if os.path.exists(shared):
+        with open(shared, encoding="utf-8") as f:
+            blocked += [l.split()[0] for l in f if l.strip() and not l.startswith("#")]
+    drm_skip = cfg.b("drm_skip")
+
+    def unplayable(url, name="", group="", drm=False):
+        """Плеер это всё равно не откроет: чёрный список, DRM без ключей, просроченный токен."""
+        return any(x in url for x in blocked) or (drm_skip and (drm or is_drm(url, name, group)
+                                                                or token_state(url) == EXPIRED))
     for si, sr in enumerate(src_results):
         trusted = bool(sr.get("trusted"))
         for e in sr["entries"]:
@@ -288,7 +299,7 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
                     stats["foreign"] += 1
                     continue
                 need_lang = v == "maybe"
-            if bad_name(name) or is_film(name, e["url"]) or any(x in e["url"] for x in blocked):
+            if bad_name(name) or is_film(name, e["url"]) or unplayable(e["url"], e["name"], e["group"], e.get("drm")):
                 stats["junk"] += 1
                 continue
             if e["url"] in seen:
@@ -325,7 +336,7 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
         ch["had"] = True
         for n, st in enumerate(old.get("streams", []) + old.get("retry", [])):
             url = st["url"]
-            if is_film(name, url) or any(x in url for x in blocked):
+            if is_film(name, url) or unplayable(url, drm=bool(st.get("drm"))):
                 continue
             ch.setdefault("prior", []).append({
                 "url": url, "opts": st.get("opts", []), "src": -1, "hint": st.get("hint", 0), "trusted": True,

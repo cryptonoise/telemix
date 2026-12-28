@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 from collections import defaultdict
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import os
 import threading
@@ -85,8 +85,14 @@ def stability(state, url):
     return (2 if ratio >= 0.9 else 1 if ratio >= 0.6 else 0), (len(h) >= 4 and ratio < 0.5)
 
 
-def annotate(chans, state, horizon=26 * 3600):
-    for ch in chans.values():
+def annotate(chans, state, horizon=26 * 3600, drm_skip=False):
+    for k in list(chans):
+        ch = chans[k]
+        if drm_skip:        # DRM, объявленный только в манифесте, плеер без ключей тоже не откроет
+            ch["streams"] = [s for s in ch["streams"] if not s.get("drm")]
+            if not ch["streams"]:
+                del chans[k]
+                continue
         for s in ch["streams"]:
             s["token"] = token_state(s["url"], horizon=horizon)
             s["slow"] = bool(s.get("bw") and s.get("speed") and s["speed"] * 1000 < s["bw"])
@@ -123,7 +129,8 @@ def snapshot(url, opts, cfg):
                 return None
             seq = re.search(r"#EXT-X-MEDIA-SEQUENCE:(\d+)", text)
             tgt = re.search(r"#EXT-X-TARGETDURATION:(\d+)", text)
-            return {"seq": seq.group(1) if seq else "", "segs": segs[-3:], "target": int(tgt.group(1)) if tgt else 0,
+            key = re.search(r'#EXT-X-KEY:METHOD=AES-128,[^\n]*?URI="([^"]+)"', text)
+            return {"key": urljoin(cur, key.group(1)) if key else "", "seq": seq.group(1) if seq else "", "segs": segs[-3:], "target": int(tgt.group(1)) if tgt else 0,
                     "end": "#EXT-X-ENDLIST" in text, "enc": enc, "url": cur,
                     "total": sum(float(x) for x in re.findall(r"#EXTINF:([\d.]+)", text))}
     except Exception as e:
@@ -160,6 +167,14 @@ def first_frame(data, ffmpeg_sem=None):
         return b""
 
 
+def looks_media(data):
+    """Похоже ли начало куска на то, что умеет играть плеер: MPEG-TS, fMP4, AAC/MP3, MPEG-PS."""
+    if any(data[i] == data[i + 188] == data[i + 376] == 0x47 for i in range(min(940, max(0, len(data) - 376)))):
+        return True
+    return (data[4:8] in (b"ftyp", b"styp", b"moof", b"sidx", b"emsg", b"prft", b"free") or data[:3] == b"ID3"
+            or data[:4] == b"\x00\x00\x01\xba" or (len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0))
+
+
 def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
     """(отпечаток начала свежего куска, его первый кадр — только для основного потока канала)."""
     look = look and not snap["enc"]
@@ -167,6 +182,15 @@ def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
         data, _ = _get(snap["segs"][-1], hdrs_from_opts(opts, cfg), HEAD if look else 65536, cfg.i("timeout"))
     except Exception:
         return "", b""
+    if snap["enc"] and snap.get("key"):
+        try:
+            key, _ = _get(snap["key"], hdrs_from_opts(opts, cfg), 64, cfg.i("timeout"))
+        except Exception:
+            key = b""
+        if len(key) != 16:       # без ключа плеер будет крутить колесо бесконечно
+            return "BROKEN", b""
+    elif not snap["enc"] and data and not looks_media(data):
+        return "BROKEN", b""     # вместо видео — страница с ошибкой или мусор
     if len(data) < 16384:
         return "", b""
     return hashlib.md5(data[:65536]).hexdigest(), first_frame(data, ffmpeg_sem) if look else b""
@@ -175,7 +199,7 @@ def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
 def deep_check(cfg, chans, spin=None):
     """Убирает зависшие потоки и заглушки, подозрительные (стоп-кадр) опускает вниз.
     Возвращает (счётчики, множество плохих ссылок)."""
-    stats, bad = {"frozen": 0, "stub": 0, "static": 0, "player": 0}, {}
+    stats, bad = {"frozen": 0, "stub": 0, "static": 0, "player": 0, "broken": 0}, {}
     todo = [(ch, i, s) for ch in chans.values() for i, s in enumerate(ch["streams"])
             if s.get("kind") == "hls" and not VOD_RX.search(s["url"])]
     if not cfg.b("deep_check") or not todo:
@@ -213,7 +237,7 @@ def deep_check(cfg, chans, spin=None):
                   "Проверка 3/3: сравниваю кадры, ищу заглушки")
     same = defaultdict(set)
     for (ch, _, _), (digest, _) in zip(todo, probes):
-        if digest:
+        if digest and digest != "BROKEN":
             same[digest].add(ch["key"])
     for (ch, _, s), a, b, (digest, frame), before in zip(todo, first, second, probes, early):
         if not b:
@@ -221,7 +245,9 @@ def deep_check(cfg, chans, spin=None):
                 s["suspect"] = True
                 stats["player"] += 1
             continue
-        if b["end"] and not RELAX_RX.search(ch.get("name", "")):
+        if digest == "BROKEN":
+            bad[s["url"]] = "broken"
+        elif b["end"] and not RELAX_RX.search(ch.get("name", "")):
             bad[s["url"]] = "stub"          # у эфира нет конца: это фильм или заглушка
         elif digest and len(same[digest]) >= 3:
             bad[s["url"]] = "stub"          # одно и то же видео на трёх и более разных каналах

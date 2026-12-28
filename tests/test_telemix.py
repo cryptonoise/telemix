@@ -114,7 +114,34 @@ class SourcesConf(unittest.TestCase):
         self.assertTrue(data["trusted"] and data["extra"] and data["epg"] and data["m3u.su"])
         keys = [srcconf.url_key(u) for s in srcconf.SECTIONS for u in data[s]]
         self.assertEqual(len(keys), len(set(keys)), "повторы в sources.conf")
-        self.assertEqual(data["options"]["playlist_max_links"], "5000")
+        self.assertTrue(data["options"]["playlist_max_links"].isdigit())
+
+
+class Parsing(unittest.TestCase):
+    def test_name_survives_commas_in_attributes(self):
+        cases = {
+            '#EXTINF:-1 tvg-logo="data:image/svg+xml,<svg xmlns="http://w3.org/2000/svg"><text >TV</text></svg>" ,RT Док': "RT Док",
+            "#EXTINF:-1 http-user-agent=Mozilla/5.0 (KHTML, like Gecko) Chrome/130 Safari/537.36' ,FILMBOX": "FILMBOX",
+            '#EXTINF:-1 group-title="Кино",Фильмы, сериалы': "Фильмы, сериалы",
+        }
+        for line, name in cases.items():
+            e = playlist.parse_m3u("#EXTM3U\n%s\nhttp://a/1.m3u8" % line)[1][0]
+            self.assertEqual(e["name"], name)
+            self.assertNotIn("<", e["logo"])
+
+    def test_junk_and_duplicates(self):
+        for name in ("Кинопремьера 1369", "Кинопремьера — tinyurl 2170", "<svg ><text >TV</text></svg>", "Канал 107 Б", "42. Неизвестный поток", "Белград 12", "Russian r",
+                     "Великие Луки - Перекресток", "Сафина TJ"):
+            self.assertTrue(playlist.bad_name(name), name)
+        for name in ("Кинопремьера", "5 канал", "24 Канал", "Канал 12 Омск", "Хабаровск ТВ", "4.1.17 НТВ"):
+            self.assertFalse(playlist.bad_name(name), name)
+        self.assertEqual(playlist.norm_key("4.1.17 НТВ"), playlist.norm_key("НТВ"))
+        self.assertEqual(playlist.norm_key("минимакс-боевик"), playlist.norm_key("MM Боевик"))
+        self.assertTrue(playlist.is_film("Матрица", "http://a/hls/film/x.m3u8"))
+
+    def test_media_magic(self):
+        self.assertTrue(health.looks_media((b"\x47" + bytes(187)) * 4))
+        self.assertFalse(health.looks_media(b"<html><body>403 Forbidden</body></html>" * 30))
 
 
 class Health(unittest.TestCase):

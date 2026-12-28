@@ -5,7 +5,7 @@
 ### Свой плейлист RU-каналов с программой передач
 
 <p>
-  <img alt="версия" src="https://img.shields.io/badge/версия-0.16-2ea44f?style=for-the-badge">
+  <img alt="версия" src="https://img.shields.io/badge/версия-0.17-2ea44f?style=for-the-badge">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.8+-3776AB?style=for-the-badge&logo=python&logoColor=white">
   <img alt="Nginx" src="https://img.shields.io/badge/Nginx-009639?style=for-the-badge&logo=nginx&logoColor=white">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-VPS-FCC624?style=for-the-badge&logo=linux&logoColor=black">
@@ -199,6 +199,14 @@ Telemix сам скачивает несколько источников про
 ## 🛠 Для разработки
 
 Код разложен по модулям в папке `tmx/`, `telemix.py` только запускает его. Тесты: `python3 -m unittest tests.test_telemix`. GitHub Actions на каждый пуш проверяет код и ставит Telemix на чистую машину.
+
+---
+
+## 🧹 Что отсеивается и куда попадают каналы
+
+- ❌ Не берутся: DRM и просроченные токены, фильмы вместо каналов, веб-камеры, порно, безымянные «Канал 107», разметка вместо названия, не-RU.
+- 🔎 Кусок видео должен быть действительно видео или звуком, а ключ шифрования должен открываться.
+- 🗂 Категория определяется по названию и ссылке. Свой вариант задайте в `categories.conf`.
 
 ---
 

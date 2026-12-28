@@ -120,11 +120,11 @@ def cmd_update(cfg, args):
             with ui.spin("Уточняю качество потоков") as sp:
                 sp.set("Уточняю качество потоков")
                 apply_ffprobe(cfg, chans, sp)
-        annotate(chans, state, cfg.i("update_days") * 86400 + 7200)
+        annotate(chans, state, cfg.i("update_days") * 86400 + 7200, cfg.b("drm_skip"))
         with ui.spin("Ищу зависшие потоки и заглушки") as sp:
             health_stats, bad_urls = deep_check(cfg, chans, sp)
-            sp.done_text("Убрано зависших: %d, заглушек: %d; стоп-кадров отодвинуто: %d" % (
-                health_stats["frozen"], health_stats["stub"], health_stats["static"]))
+            sp.done_text("Убрано неоткрывающихся: %d, зависших: %d, заглушек: %d; стоп-кадров отодвинуто: %d" % (
+                health_stats["broken"], health_stats["frozen"], health_stats["stub"], health_stats["static"]))
         stats.update(health_stats)
         for ch in chans.values():
             sort_streams(ch["streams"])

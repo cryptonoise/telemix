@@ -27,7 +27,7 @@ from urllib.request import urlopen
 
 
 
-VERSION = "0.16"
+VERSION = "0.17"
 
 
 # ----------------------------------------------------------------------------
@@ -127,6 +127,7 @@ DEFAULTS = {
     "finder_daily": "yes",
     "finder_daily_repos": "40",
     "finder_days": "7",
+    "drm_skip": "yes",
     "finder_files_per_repo": "12",
     "finder_found_max": "30",
     "finder_min_new": "3",
