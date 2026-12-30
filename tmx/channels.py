@@ -9,7 +9,7 @@ from collections import defaultdict
 
 from .base import DEFAULT_CONF_DIR, log, pmap
 from .health import EXPIRED, EXPIRING, token_state
-from .playlist import REGIONS, bad_name, clean_name, is_film, read_list_file, is_drm, loose_key, name_height_hint, norm_key
+from .playlist import REGIONS, bad_name, clean_name, is_film, read_list_file, is_drm, loose_key, name_height_hint, norm_key, translit_key, is_latin_key
 from .stream import ffprobe_resolution, hdrs_from_opts, stream_score
 
 
@@ -151,6 +151,52 @@ def verify_languages(cfg, chans, results, spin=None):
     return bad
 
 
+def absorb(main, ch):
+    """Переносит в main всё из дубля ch."""
+    have = set(c["url"] for c in main["cands"])
+    main["cands"] += [c for c in ch["cands"] if c["url"] not in have]
+    main.setdefault("prior", []).extend(ch.get("prior", []))
+    main["had"] = main.get("had") or ch.get("had")
+    main["names"].update(ch["names"])
+    main["src_groups"] |= ch["src_groups"]
+    main["src_tvg"] |= ch["src_tvg"]     # программа найдётся по любому из вариантов
+    main["logo"] = main["logo"] or ch["logo"]
+
+
+def translit_canon(canon_map):
+    """Русские названия известных каналов, записанные латиницей: «spas» -> канал «Спас»."""
+    return {translit_key(k): c for k, c in canon_map.items() if re.search("[а-я]", k)}
+
+
+def find_canon(k, canon_map, latin_map):
+    return canon_map.get(k) or (latin_map.get(translit_key(k)) if is_latin_key(k) else None)
+
+
+def merge_translit(chans):
+    """Склеивает дубли «СПАС» и «SPAS»: латинское написание присоединяется к русскому."""
+    russian = {}
+    for k, ch in chans.items():
+        if re.search("[а-я]", k):
+            russian.setdefault(translit_key(k), k)
+    merged = 0
+    for k in [k for k in chans if is_latin_key(k)]:
+        tk = translit_key(k)
+        target = russian.get(tk)
+        if not target or len(tk) < 3:
+            continue
+        main, ch = chans[target], chans[k]
+        if ch["canon"] and main["canon"] is not ch["canon"]:
+            continue
+        absorb(main, ch)
+        if not main["canon"]:       # показываем русское название
+            ru = next((n for n, _ in main["names"].most_common() if re.search("[А-Яа-яЁё]", n)), None)
+            if ru:
+                main["names"][ru] += 10 ** 6
+        del chans[k]
+        merged += 1
+    return merged
+
+
 def merge_loose(chans):
     """Склеивает дубли вроде «Дождь» и «ТВ Дождь» (после снятия слов «канал»/«тв»)."""
     groups = defaultdict(list)
@@ -168,14 +214,7 @@ def merge_loose(chans):
             ch = chans[k]
             if ch["canon"] and main["canon"] and ch["canon"] is not main["canon"]:
                 continue
-            have = set(c["url"] for c in main["cands"])
-            main["cands"] += [c for c in ch["cands"] if c["url"] not in have]
-            main.setdefault("prior", []).extend(ch.get("prior", []))
-            main["had"] = main.get("had") or ch.get("had")
-            main["names"].update(ch["names"])
-            main["src_groups"] |= ch["src_groups"]
-            main["src_tvg"] |= ch["src_tvg"]
-            main["logo"] = main["logo"] or ch["logo"]
+            absorb(main, ch)
             del chans[k]
             merged += 1
     return merged
@@ -222,14 +261,7 @@ def merge_regional(chans, canon_map):
         display = members[0][1]
         for k, _ in members[1:]:
             ch = chans.pop(k)
-            have = set(c["url"] for c in main["cands"])
-            main["cands"] += [c for c in ch["cands"] if c["url"] not in have]
-            main.setdefault("prior", []).extend(ch.get("prior", []))
-            main["had"] = main.get("had") or ch.get("had")
-            main["names"].update(ch["names"])
-            main["src_groups"] |= ch["src_groups"]
-            main["src_tvg"] |= ch["src_tvg"]   # программа найдётся по любому из вариантов
-            main["logo"] = main["logo"] or ch["logo"]
+            absorb(main, ch)
             merged += 1
         main["names"][display] += 10 ** 6      # показываем короткое название
     return merged
@@ -265,6 +297,7 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
         with open(shared, encoding="utf-8") as f:
             blocked += [l.split()[0] for l in f if l.strip() and not l.startswith("#")]
     drm_skip = cfg.b("drm_skip")
+    latin_map = translit_canon(canon_map)
 
     def unplayable(url, name="", group="", drm=False):
         """Плеер это всё равно не откроет: чёрный список, DRM без ключей, просроченный токен."""
@@ -288,7 +321,7 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
                 stats["adult"] += 1      # в «взрослых» группах оставляем только мягкую эротику
                 continue
             k = norm_key(name)
-            ce = canon_map.get(k) or (canon_map.get(norm_key(e["tvg_name"])) if e["tvg_name"] else None)
+            ce = find_canon(k, canon_map, latin_map) or (canon_map.get(norm_key(e["tvg_name"])) if e["tvg_name"] else None)
             if TIMESHIFT_RX.search(name):
                 stats["timeshift"] += 1  # копии со сдвигом времени
                 continue
@@ -327,7 +360,7 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
         if not name or bad_name(name) or any(rx.search(name) for rx in rules["exclude"]):
             continue
         k = norm_key(name)
-        ce = canon_map.get(k)
+        ce = find_canon(k, canon_map, latin_map)
         new_key = ce["key"] if ce else k
         ch = chans.get(new_key) or chans.get(key)
         if ch is None:
@@ -341,7 +374,7 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
             ch.setdefault("prior", []).append({
                 "url": url, "opts": st.get("opts", []), "src": -1, "hint": st.get("hint", 0), "trusted": True,
                 "need_lang": False, "drm": bool(st.get("drm")) or is_drm(url), "prior": True, "primary": n == 0})
-    stats["merged"] = merge_loose(chans) + merge_regional(chans, canon_map)
+    stats["merged"] = merge_translit(chans) + merge_loose(chans) + merge_regional(chans, canon_map)
     cap = cfg.i("max_candidates_per_channel")
     for key, ch in chans.items():
         # сначала надёжные источники, потом HD, потом порядок источников (sort устойчивый)

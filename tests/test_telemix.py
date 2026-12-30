@@ -59,6 +59,26 @@ class Filters(unittest.TestCase):
     def test_resolution_in_name_is_duplicate(self):
         self.assertEqual(playlist.norm_key("Домашний 720x576"), playlist.norm_key("Домашний"))
 
+    def test_translit_duplicates(self):
+        canon, cmap = playlist.load_canon()
+        latin = channels.translit_canon(cmap)
+        for name in ("СПАС", "35. СПАС", "SPAS", "Spas HD"):
+            found = channels.find_canon(playlist.norm_key(name), cmap, latin)
+            self.assertEqual(found and found["name"], "Спас", name)
+        self.assertEqual(playlist.translit_key("домашний"), playlist.translit_key("domashniy"))
+
+    def test_translit_merge_unknown_channel(self):
+        from collections import Counter
+
+        def ch(name, url):
+            return {"canon": None, "names": Counter({name: 1}), "cands": [{"url": url}], "src_groups": set(),
+                    "src_tvg": set(), "logo": ""}
+
+        chans = {"spasrf": ch("Zebra", "u1"), "zebra": ch("Zebra", "u2"), "зебра": ch("Зебра", "u3")}
+        self.assertEqual(channels.merge_translit(chans), 1)
+        self.assertEqual(chans["зебра"]["names"].most_common(1)[0][0], "Зебра")
+        self.assertEqual(len(chans["зебра"]["cands"]), 2)
+
     def test_films(self):
         vod = "https://river.rtbcdn.ru/hls-vod/x.m3u8"
         self.assertTrue(playlist.is_film("Брат", vod))

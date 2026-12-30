@@ -175,6 +175,16 @@ def translit(s):
     return out or "ch"
 
 
+def translit_key(k):
+    """Общий ключ для русского и латинского написания: «спас» == «spas», «домашний» == «domashniy»."""
+    s = translit(k).replace("shch", "sch").replace("kh", "h").replace("j", "y")
+    return re.sub(r"(?:iy|yy|ii)", "y", s)
+
+
+def is_latin_key(k):
+    return bool(re.search(r"[a-z]", k)) and not re.search(r"[а-я]", k)
+
+
 # ----------------------------------------------------------------------------
 # Конфиги: источники, каналы, правила
 # ----------------------------------------------------------------------------
