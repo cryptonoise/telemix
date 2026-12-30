@@ -3,6 +3,8 @@
 import hashlib
 import http.server
 import random
+import shutil
+import subprocess
 import socketserver
 import threading
 import time
@@ -19,6 +21,22 @@ def segment(seed):
     for _ in range(600):
         out += b"\x47" + bytes(rnd.getrandbits(8) for _ in range(187))
     return bytes(out)
+
+
+_VIDEO, _LOCK = {}, threading.Lock()
+
+
+def video(seed):
+    """Настоящее видео, своё для каждого канала (без ffmpeg — набор байт, картинку тогда не проверяют)."""
+    if not shutil.which("ffmpeg"):
+        return segment(seed)
+    with _LOCK:
+        if seed not in _VIDEO:
+            hue = int(hashlib.md5(seed.encode()).hexdigest()[:4], 16) % 360
+            _VIDEO[seed] = subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=2", "-vf", "hue=h=%d" % hue,
+                 "-c:v", "mpeg2video", "-q:v", "3", "-f", "mpegts", "pipe:1"], capture_output=True, check=True).stdout
+        return _VIDEO[seed]
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -50,10 +68,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 text += "#EXT-X-ENDLIST\n"
             return self.reply(text.encode(), "application/vnd.apple.mpegurl")
         if path.endswith(".ts"):
-            seed = "same-stub-video" if path.startswith("stub/") else path
+            seed = "same-stub-video" if path.startswith("stub/") else path.rsplit("/", 1)[0]
             if path.startswith("live/pk/") and getattr(self.server, "video", None):
                 return self.reply(self.server.video, "video/mp2t")
-            return self.reply(segment(seed), "video/mp2t")
+            return self.reply(video(seed), "video/mp2t")
         self.send_response(404)
         self.end_headers()
 

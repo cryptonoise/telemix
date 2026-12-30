@@ -8,7 +8,7 @@ from collections import Counter
 from collections import defaultdict
 
 from .base import DEFAULT_CONF_DIR, log, pmap
-from .health import EXPIRED, EXPIRING, token_state
+from .health import EXPIRED, EXPIRING, SHARED_KEY_RX, token_state
 from .playlist import REGIONS, bad_name, clean_name, is_film, read_list_file, is_drm, loose_key, name_height_hint, norm_key, translit_key, is_latin_key
 from .stream import ffprobe_resolution, hdrs_from_opts, stream_score
 
@@ -297,11 +297,13 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
         with open(shared, encoding="utf-8") as f:
             blocked += [l.split()[0] for l in f if l.strip() and not l.startswith("#")]
     drm_skip = cfg.b("drm_skip")
+    keys_skip = cfg.b("shared_keys_skip")
     latin_map = translit_canon(canon_map)
 
     def unplayable(url, name="", group="", drm=False):
         """Плеер это всё равно не откроет: чёрный список, DRM без ключей, просроченный токен."""
         return (any(x in url for x in blocked) or token_state(url) == EXPIRED
+                or (keys_skip and bool(SHARED_KEY_RX.match(url)))
                 or (drm_skip and (drm or is_drm(url, name, group))))
     for si, sr in enumerate(src_results):
         trusted = bool(sr.get("trusted"))

@@ -247,6 +247,26 @@ class StaticPicture(unittest.TestCase):
         self.assertEqual(health.token_state(url, now=1798600000), health.EXPIRED)
         self.assertEqual(health.token_state(url, now=1790000000), health.FRESH)
 
+    def test_shared_key_links(self):
+        for url in ("http://048e35fd.amazzin.pw/iptv/9FVBWENB9GGB326YAVUDTBMB/9106/index.m3u8",
+                    "http://31hmi9qv.megogo.xyz/iptv/ZWG634UNE7NE8C/908/index.m3u8"):
+            self.assertTrue(health.SHARED_KEY_RX.match(url), url)
+        self.assertFalse(health.SHARED_KEY_RX.match("http://185.121.1.163:8083/Mosfilm/index.m3u8"))
+
+    def test_undecodable_video_is_bad(self):
+        if not shutil.which("ffmpeg"):
+            self.skipTest("нужен ffmpeg")
+        srv, base = mockserver.start()
+        old = mockserver.video
+        mockserver.video = mockserver.segment       # правильные пакеты TS, но кадров в них нет
+        try:
+            snap = {"segs": [base + "/live/x/1.ts"], "enc": False, "key": ""}
+            self.assertEqual(health.segment_probe(snap, [], Cfg(), True)[0], "NOVIDEO")
+        finally:
+            mockserver.video = old
+            srv.shutdown()
+            srv.server_close()
+
     def test_black_frame(self):
         self.assertTrue(health.is_black(bytes([0]) * 576))
         self.assertFalse(health.is_black(bytes([120]) * 576))

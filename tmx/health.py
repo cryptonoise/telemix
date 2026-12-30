@@ -25,6 +25,8 @@ VOLATILE = EXP_NAMES + ("token", "drmreq", "sign", "signature", "hash", "md5", "
 EXPIRED, EXPIRING, FRESH = 2, 1, 0
 # iptv2022 и подобные: /x/<подпись>,<время окончания>/streaming/… — после срока вместо эфира заглушка
 PATH_EXP_RX = re.compile(r"/[A-Za-z0-9_-]{16,},(\d{10})(?=/)")
+# http://сервер/iptv/КЛЮЧ/номер/index.m3u8 — платные подписки с чужими ключами: вместо эфира чёрный экран
+SHARED_KEY_RX = re.compile(r"^https?://[^/]+/iptv/[A-Z0-9]{12,32}/\d+/index\.m3u8")
 RADIO_RX = re.compile(r"радио|radio|(?<![a-zа-я])(?:fm|фм)(?![a-zа-я])", re.I)
 
 
@@ -146,6 +148,7 @@ def snapshot(url, opts, cfg):
 
 PLAYER_UA = "ExoPlayerLib/2.19.1 (Linux;Android 13)"   # так представляется большинство плееров на Android
 HEAD = 768 * 1024      # начала куска хватает на первый (опорный) кадр
+FULL = 8 * 1024 * 1024  # весь кусок — прежде чем признать, что картинки в нём нет
 
 
 def almost_still(a, b):
@@ -228,8 +231,20 @@ def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
     if len(data) < 16384:
         return "", b""
     frame = first_frame(data, ffmpeg_sem) if look else b""
-    if look and not frame and audio_only(data):
-        return "NOVIDEO", b""
+    if look and not frame and shutil.which("ffmpeg"):
+        if audio_only(data):
+            return "NOVIDEO", b""
+        if data[:1] == b"G":     # MPEG-TS; куски fMP4 без заголовка не декодируются, их не судим
+            for seg in list(reversed(snap["segs"]))[:2]:
+                try:
+                    full, _ = _get(seg, hdrs_from_opts(opts, cfg), FULL, cfg.i("timeout"))
+                except Exception:
+                    continue
+                frame = first_frame(full, ffmpeg_sem)
+                if frame:
+                    break
+            if not frame:        # ни одного читаемого кадра: шифрованный или пустой поток
+                return "NOVIDEO", b""
     return hashlib.md5(data[:65536]).hexdigest(), frame
 
 
@@ -295,6 +310,25 @@ def deep_check(cfg, chans, spin=None):
         elif a and a["segs"][-1] != b["segs"][-1] and almost_still(before, frame):
             s["suspect"] = True
             stats["static"] += 1
+    # если основная ссылка канала отсеяна, проверяем картинку у той, что встала на её место
+    looked = set(s["url"] for _, i, s in todo if i == 0)
+
+    def bad_picture(ch):
+        for s in ch["streams"]:
+            if s["url"] in bad:
+                continue
+            if s["url"] in looked or s.get("kind") != "hls" or VOD_RX.search(s["url"]) or RADIO_RX.search(
+                    " ".join([ch.get("name", "")] + ch.get("src_groups", []))):
+                return
+            looked.add(s["url"])
+            snap = snapshot(s["url"], s.get("opts", []), cfg)
+            digest, frame = segment_probe(snap, s.get("opts", []), cfg, True, sem) if snap else ("BROKEN", b"")
+            if digest not in ("BROKEN", "NOVIDEO") and not is_black(frame):
+                return
+            bad[s["url"]] = "black" if snap else "dead"
+
+    promoted = [ch for ch in chans.values() if ch["streams"] and ch["streams"][0]["url"] in bad]
+    pmap(lambda i: bad_picture(promoted[i]), list(range(len(promoted))), workers, spin, "Проверяю запасные ссылки")
     if len(bad) > max(10, len(todo) * 0.4):   # слишком много «плохих» — вероятнее сбой сети, чем потоков
         log.warning("глубокая проверка: подозрительно много плохих потоков (%d из %d), результат не применяю",
                     len(bad), len(todo))
