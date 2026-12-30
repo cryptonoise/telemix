@@ -144,6 +144,20 @@ class Parsing(unittest.TestCase):
         self.assertFalse(health.looks_media(b"<html><body>403 Forbidden</body></html>" * 30))
 
 
+class Guard(unittest.TestCase):
+    """Чистка мусора не должна выглядеть для защиты как «резкое сокращение»."""
+
+    def test_cleanup_is_not_a_failure(self):
+        from tmx import publish
+
+        def ch(name, url="http://a/1.m3u8"):
+            return {"name": name, "canon_name": "", "streams": [{"url": url}]}
+
+        old = {i: ch(n) for i, n in enumerate(["Канал 107", "Канал 108", "НТВ", "4.1.17 НТВ", "Кухня ТВ"])}
+        old["drm"] = ch("Женский детектив", "http://a/x.m3u8?drmreq=1")
+        self.assertEqual(publish.comparable_count(Cfg(), old), 2)
+
+
 class Health(unittest.TestCase):
     def jwt(self, exp):
         body = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
