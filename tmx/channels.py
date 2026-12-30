@@ -301,8 +301,8 @@ def build_channels(cfg, src_results, canon_map, rules, prev, can_probe=False):
 
     def unplayable(url, name="", group="", drm=False):
         """Плеер это всё равно не откроет: чёрный список, DRM без ключей, просроченный токен."""
-        return any(x in url for x in blocked) or (drm_skip and (drm or is_drm(url, name, group)
-                                                                or token_state(url) == EXPIRED))
+        return (any(x in url for x in blocked) or token_state(url) == EXPIRED
+                or (drm_skip and (drm or is_drm(url, name, group))))
     for si, sr in enumerate(src_results):
         trusted = bool(sr.get("trusted"))
         for e in sr["entries"]:

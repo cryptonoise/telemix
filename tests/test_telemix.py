@@ -242,6 +242,24 @@ class StaticPicture(unittest.TestCase):
         ts = subprocess.run(cmd, capture_output=True, check=True, timeout=60).stdout
         return health.first_frame(ts)
 
+    def test_expired_path_token(self):
+        url = "https://mhd116.iptv2022.com/x/DI0MjJXuXxGssm4IDcnJxg,1792695254/streaming/bryansk_24/324/1/index.m3u8"
+        self.assertEqual(health.token_state(url, now=1798600000), health.EXPIRED)
+        self.assertEqual(health.token_state(url, now=1790000000), health.FRESH)
+
+    def test_black_frame(self):
+        self.assertTrue(health.is_black(bytes([0]) * 576))
+        self.assertFalse(health.is_black(bytes([120]) * 576))
+
+    def test_missing_segment_is_broken(self):
+        srv, base = mockserver.start()
+        try:
+            snap = {"segs": [base + "/nope/1", base + "/nope/2"], "enc": False, "key": ""}
+            self.assertEqual(health.segment_probe(snap, [], Cfg(), True)[0], "BROKEN")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_animated_stub_and_live(self):
         stub = (["color=c=blue:s=320x180:r=25", "color=c=white:s=30x30:r=25"],
                 ["-filter_complex", "overlay=x='mod(t*47,280)':y=70"])

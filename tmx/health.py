@@ -23,6 +23,9 @@ JWT_RX = re.compile(r"eyJ[A-Za-z0-9_-]+\.(eyJ[A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+")
 EXP_NAMES = ("exp", "expires", "expire", "expiry", "validto", "valid_to", "e")
 VOLATILE = EXP_NAMES + ("token", "drmreq", "sign", "signature", "hash", "md5", "auth", "wmsauthsign", "st", "sid", "session")
 EXPIRED, EXPIRING, FRESH = 2, 1, 0
+# iptv2022 и подобные: /x/<подпись>,<время окончания>/streaming/… — после срока вместо эфира заглушка
+PATH_EXP_RX = re.compile(r"/[A-Za-z0-9_-]{16,},(\d{10})(?=/)")
+RADIO_RX = re.compile(r"радио|radio|(?<![a-zа-я])(?:fm|фм)(?![a-zа-я])", re.I)
 
 
 def token_expiry(url):
@@ -36,6 +39,9 @@ def token_expiry(url):
             pass
     for k, v in parse_qsl(urlsplit(url).query):
         if k.lower() in EXP_NAMES and re.match(r"\d{10}$", v) and 1500000000 < int(v) < 2500000000:
+            stamps.append(int(v))
+    for v in PATH_EXP_RX.findall(urlsplit(url).path):
+        if 1500000000 < int(v) < 2500000000:
             stamps.append(int(v))
     return min(stamps) if stamps else 0
 
@@ -175,13 +181,41 @@ def looks_media(data):
             or data[:4] == b"\x00\x00\x01\xba" or (len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0))
 
 
-def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
-    """(отпечаток начала свежего куска, его первый кадр — только для основного потока канала)."""
-    look = look and not snap["enc"]
+def is_black(frame):
+    """Кадр практически чёрный: светлее тёмно-серого меньше 2% точек."""
+    return bool(frame) and sum(1 for x in frame if x > 32) < 0.02 * len(frame)
+
+
+def audio_only(data):
+    """В куске есть звук, но нет видео — на экране будет чёрный экран."""
+    if not shutil.which("ffprobe"):
+        return False
     try:
-        data, _ = _get(snap["segs"][-1], hdrs_from_opts(opts, cfg), HEAD if look else 65536, cfg.i("timeout"))
-    except Exception:
-        return "", b""
+        with tempfile.NamedTemporaryFile(prefix="telemix-seg-") as f:
+            f.write(data)
+            f.flush()
+            out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", f.name],
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout
+        return b"audio" in out and b"video" not in out
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
+    """(отпечаток начала свежего куска, его первый кадр — только для основного потока канала).
+    Отпечаток BROKEN — куски не скачиваются или в них не видео, NOVIDEO — только звук."""
+    look = look and not snap["enc"]
+    data = None
+    for seg in list(reversed(snap["segs"]))[:2]:     # свежий кусок, при неудаче — предыдущий
+        try:
+            data, _ = _get(seg, hdrs_from_opts(opts, cfg), HEAD if look else 65536, cfg.i("timeout"))
+        except Exception as e:
+            log.info("кусок не скачался %s: %s", seg[:80], e)
+            continue
+        if len(data) >= 752:
+            break
+    if data is None or len(data) < 752:      # плейлист отвечает, а видео не отдаётся
+        return "BROKEN", b""
     if snap["enc"] and snap.get("key"):
         try:
             key, _ = _get(snap["key"], hdrs_from_opts(opts, cfg), 64, cfg.i("timeout"))
@@ -189,17 +223,20 @@ def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
             key = b""
         if len(key) != 16:       # без ключа плеер будет крутить колесо бесконечно
             return "BROKEN", b""
-    elif not snap["enc"] and data and not looks_media(data):
+    elif not snap["enc"] and not looks_media(data):
         return "BROKEN", b""     # вместо видео — страница с ошибкой или мусор
     if len(data) < 16384:
         return "", b""
-    return hashlib.md5(data[:65536]).hexdigest(), first_frame(data, ffmpeg_sem) if look else b""
+    frame = first_frame(data, ffmpeg_sem) if look else b""
+    if look and not frame and audio_only(data):
+        return "NOVIDEO", b""
+    return hashlib.md5(data[:65536]).hexdigest(), frame
 
 
 def deep_check(cfg, chans, spin=None):
     """Убирает зависшие потоки и заглушки, подозрительные (стоп-кадр) опускает вниз.
     Возвращает (счётчики, множество плохих ссылок)."""
-    stats, bad = {"frozen": 0, "stub": 0, "static": 0, "player": 0, "broken": 0}, {}
+    stats, bad = {"frozen": 0, "stub": 0, "static": 0, "dead": 0, "broken": 0, "black": 0}, {}
     todo = [(ch, i, s) for ch in chans.values() for i, s in enumerate(ch["streams"])
             if s.get("kind") == "hls" and not VOD_RX.search(s["url"])]
     if not cfg.b("deep_check") or not todo:
@@ -227,7 +264,8 @@ def deep_check(cfg, chans, spin=None):
         opts = todo[i][2].get("opts", [])
         if not any("user-agent" in o.lower() for o in opts):
             opts = opts + ["#EXTVLCOPT:http-user-agent=" + PLAYER_UA]
-        return snapshot(todo[i][2]["url"], opts, cfg)
+        # не ответил — ещё одна попытка, прежде чем считать поток мёртвым
+        return snapshot(todo[i][2]["url"], opts, cfg) or snapshot(todo[i][2]["url"], opts, cfg)
 
     first = pmap(snap_first, ids, workers, spin, "Проверка 1/3: первый снимок плейлистов")
     second = pmap(snap_second, ids, workers, spin,
@@ -237,16 +275,17 @@ def deep_check(cfg, chans, spin=None):
                   "Проверка 3/3: сравниваю кадры, ищу заглушки")
     same = defaultdict(set)
     for (ch, _, _), (digest, _) in zip(todo, probes):
-        if digest and digest != "BROKEN":
+        if digest and digest not in ("BROKEN", "NOVIDEO"):
             same[digest].add(ch["key"])
     for (ch, _, s), a, b, (digest, frame), before in zip(todo, first, second, probes, early):
-        if not b:
-            if a:       # серверу отвечает, а «плееру» — нет: в Televizo был бы вечный повтор подключения
-                s["suspect"] = True
-                stats["player"] += 1
+        if not b:           # «плееру» не отвечает дважды: в Televizo был бы чёрный экран
+            bad[s["url"]] = "dead"
             continue
         if digest == "BROKEN":
             bad[s["url"]] = "broken"
+        elif (digest == "NOVIDEO" or is_black(before) and is_black(frame)) and not RADIO_RX.search(
+                " ".join([ch.get("name", "")] + ch.get("src_groups", []))):
+            bad[s["url"]] = "black"         # только звук или чёрная картинка в обоих снимках
         elif b["end"] and not RELAX_RX.search(ch.get("name", "")):
             bad[s["url"]] = "stub"          # у эфира нет конца: это фильм или заглушка
         elif digest and len(same[digest]) >= 3:
