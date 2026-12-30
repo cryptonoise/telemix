@@ -27,7 +27,7 @@ from urllib.request import urlopen
 
 
 
-VERSION = "0.18"
+VERSION = "0.19"
 
 
 # ----------------------------------------------------------------------------
@@ -112,7 +112,6 @@ DEFAULTS = {
     "ru_filter": "yes",
     "mom_category": "yes",
     "mom_category_name": "!Для мамы ❤",
-    "min_channels_ratio": "0.7",
     "min_channels_abs": "10",
     "keep_versions": "10",
     "use_ffprobe": "auto",

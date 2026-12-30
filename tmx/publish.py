@@ -9,8 +9,6 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from .health import EXPIRED, token_state
-from .playlist import bad_name, is_drm, is_film, norm_key
 from .base import (EPG_FILE, HISTORY_FILE, PL_FULL, PL_MAIN, REPORTS_DIR, STATE_FILE, VERSION, VERSIONS_DIR, atomic_write, every, human_delta, human_dur, log, next_run, now_str, save_json, short_url, table)
 from .playlist import GROUP_ORDER, categorize, load_canon, parse_m3u, translit
 
@@ -234,32 +232,13 @@ def save_version(cfg, main, full, epg_path, state, summary):
     return ver
 
 
-def comparable_count(cfg, channels):
-    """Сколько прошлых каналов прошло бы нынешние правила (без мусора и дублей). С этим числом и сравниваем новый
-    плейлист — иначе после ужесточения фильтров защита приняла бы чистку за сбой и оставила старый список."""
-    keys = set()
-    for c in channels.values():
-        name = c.get("name", "")
-        if not name or bad_name(name):
-            continue
-        for s in c.get("streams", []):
-            url = s["url"]
-            if is_film(name, url) or (cfg.b("drm_skip") and (s.get("drm") or is_drm(url) or token_state(url) == EXPIRED)):
-                continue
-            keys.add(c.get("canon_name") or norm_key(name))
-            break
-    return len(keys)
-
-
-def validate_new(cfg, main_text, count, prev_count, entries=None):
+def validate_new(cfg, main_text, count, entries=None):
     problems = []
     parsed = parse_m3u(main_text)[1]
     if len(parsed) != (entries if entries is not None else count):
         problems.append("плейлист не проходит разбор (%d из %d записей)" % (len(parsed), entries or count))
     if count < cfg.i("min_channels_abs"):
         problems.append("слишком мало каналов: %d (минимум %d)" % (count, cfg.i("min_channels_abs")))
-    if prev_count >= 20 and count < prev_count * cfg.f("min_channels_ratio"):
-        problems.append("каналов стало %d вместо %d — резкое сокращение" % (count, prev_count))
     return problems
 
 
@@ -321,7 +300,7 @@ def publish_flow(cfg, state, chans, canon, rules, summary, results, src_results,
     old_keys, new_keys = set(state.get("channels", {})), set(chans)
     summary["new"] = sorted(chans[k]["name"] for k in new_keys - old_keys) if old_keys else []
     summary["lost"] = sorted(state["channels"][k]["name"] for k in old_keys - new_keys)
-    problems = validate_new(cfg, main, len(chans), comparable_count(cfg, state.get("channels", {})), len(chans) + len(mom_channels(cfg, chans)))
+    problems = validate_new(cfg, main, len(chans), len(chans) + len(mom_channels(cfg, chans)))
     if problems:
         summary["status"] = "rejected"
         summary["message"] = "Публикация отменена, прежний плейлист сохранён: " + "; ".join(problems)

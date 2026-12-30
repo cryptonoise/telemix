@@ -145,17 +145,16 @@ class Parsing(unittest.TestCase):
 
 
 class Guard(unittest.TestCase):
-    """Чистка мусора не должна выглядеть для защиты как «резкое сокращение»."""
+    """Публикацию отменяет только почти пустой или битый плейлист, а не разница с прошлым разом."""
 
-    def test_cleanup_is_not_a_failure(self):
+    def test_only_absolute_minimum(self):
         from tmx import publish
 
-        def ch(name, url="http://a/1.m3u8"):
-            return {"name": name, "canon_name": "", "streams": [{"url": url}]}
+        def text(n):
+            return "#EXTM3U\n" + "".join("#EXTINF:-1,К%d\nhttp://a/%d.m3u8\n" % (i, i) for i in range(n))
 
-        old = {i: ch(n) for i, n in enumerate(["Канал 107", "Канал 108", "НТВ", "4.1.17 НТВ", "Кухня ТВ"])}
-        old["drm"] = ch("Женский детектив", "http://a/x.m3u8?drmreq=1")
-        self.assertEqual(publish.comparable_count(Cfg(), old), 2)
+        self.assertEqual(publish.validate_new(Cfg(), text(20), 20), [])
+        self.assertTrue(publish.validate_new(Cfg(), text(5), 5))
 
 
 class Health(unittest.TestCase):
