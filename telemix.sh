@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.22"
+VERSION="0.23"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -321,6 +321,11 @@ install_ffmpeg() {  # тихая зависимость: без неё Telemix �
   if [ "$PM" = apt ]; then install_pkg "Ставлю зависимости" --no-install-recommends ffmpeg 2>/dev/null || true
   else install_pkg "Ставлю зависимости" ffmpeg 2>/dev/null || install_pkg "Ставлю зависимости" ffmpeg-free 2>/dev/null || true; fi
 }
+install_ocr() {     # чтение надписей на заглушках; тоже необязательно
+  command -v tesseract >/dev/null 2>&1 && return 0
+  if [ "$PM" = apt ]; then install_pkg "Ставлю зависимости" --no-install-recommends tesseract-ocr tesseract-ocr-rus 2>/dev/null || true
+  else install_pkg "Ставлю зависимости" tesseract tesseract-langpack-rus 2>/dev/null || true; fi
+}
 ensure_packages() {
   if py_ok; then ok "Python: $(python3 -V 2>&1 || true)"
   else install_pkg "Ставлю Python 3" python3 || die "не удалось поставить Python 3"
@@ -336,6 +341,7 @@ ensure_packages() {
   if command -v certbot >/dev/null 2>&1; then ok "Certbot: $({ certbot --version 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1; } || true)"
   else install_pkg "Ставлю Certbot (для HTTPS)" certbot || warn "certbot не поставился — HTTPS настроить не получится (на RHEL нужен EPEL)"; fi
   install_ffmpeg
+  install_ocr
 }
 
 # ---------------------------- код и настройки --------------------------------

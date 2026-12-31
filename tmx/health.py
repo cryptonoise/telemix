@@ -26,7 +26,15 @@ EXPIRED, EXPIRING, FRESH = 2, 1, 0
 # iptv2022 и подобные: /x/<подпись>,<время окончания>/streaming/… — после срока вместо эфира заглушка
 PATH_EXP_RX = re.compile(r"/[A-Za-z0-9_-]{16,},(\d{10})(?=/)")
 # http://сервер/iptv/КЛЮЧ/номер/index.m3u8 — платные подписки с чужими ключами: вместо эфира чёрный экран
-SHARED_KEY_RX = re.compile(r"^https?://[^/]+/iptv/[A-Z0-9]{12,32}/\d+/index\.m3u8")
+SHARED_KEY_RX = re.compile(r"^https?://(?:[^/]+/iptv/[A-Z0-9]{12,32}/\d+/index\.m3u8"
+                           r"|(?:[^/]*\.)?cdntv\.online/[^/]+/[a-z0-9]{8,32}/\d+\.m3u8"
+                           r"|(?:[^/]*\.)?tvdosug\.net/~)")
+# надписи на заглушках платных сервисов (распознаются на кадре, если есть tesseract)
+STUB_TEXT_RX = re.compile(
+    r"недостаточно\s+средств|нет\s+активн\w+\s+подписк|подписк\w+\s+(?:не\s*активн|не\s*оплачен|законч|ист[её]к|отключ|приостанов)"
+    r"|пополните\s+(?:баланс|сч[её]т)|оплатите\s+(?:подписк|услуг|доступ)|доступ\s+(?:запрещ|закрыт|заблокирован|ограничен|приостановлен)"
+    r"|(?:аккаунт|ключ|плейлист)\s+(?:заблокирован|не\s*действ|недейств|устарел)|срок\s+(?:действия|подписки)\s+ист[её]к"
+    r"|no\s+active\s+subscription|subscription\s+(?:has\s+)?expired|insufficient\s+funds", re.I)
 RADIO_RX = re.compile(r"радио|radio|(?<![a-zа-я])(?:fm|фм)(?![a-zа-я])", re.I)
 
 
@@ -176,6 +184,28 @@ def first_frame(data, ffmpeg_sem=None):
         return b""
 
 
+def screen_text(data, ffmpeg_sem=None):
+    """Надписи на первом кадре куска (b"" и отсутствие tesseract дают пустую строку)."""
+    if not (shutil.which("ffmpeg") and shutil.which("tesseract")):
+        return ""
+    try:
+        with tempfile.NamedTemporaryFile(prefix="telemix-seg-") as f:
+            f.write(data)
+            f.flush()
+            with (ffmpeg_sem or threading.BoundedSemaphore(1)):
+                png = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", f.name, "-an",
+                                      "-frames:v", "1", "-vf", "scale=960:-2,format=gray", "-f", "image2pipe",
+                                      "-c:v", "png", "pipe:1"],
+                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout
+                if not png:
+                    return ""
+                out = subprocess.run(["tesseract", "stdin", "stdout", "-l", "rus+eng", "--psm", "11"], input=png,
+                                     capture_output=True, timeout=30, env=dict(os.environ, OMP_THREAD_LIMIT="1")).stdout
+        return " ".join(out.decode("utf-8", "replace").split())
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def looks_media(data):
     """Похоже ли начало куска на то, что умеет играть плеер: MPEG-TS, fMP4, AAC/MP3, MPEG-PS."""
     if any(data[i] == data[i + 188] == data[i + 376] == 0x47 for i in range(min(940, max(0, len(data) - 376)))):
@@ -204,9 +234,9 @@ def audio_only(data):
         return False
 
 
-def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
+def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None, ocr=True):
     """(отпечаток начала свежего куска, его первый кадр — только для основного потока канала).
-    Отпечаток BROKEN — куски не скачиваются или в них не видео, NOVIDEO — только звук."""
+    Отпечаток BROKEN — куски не скачиваются или в них не видео, NOVIDEO — только звук, TEXT — надпись заглушки."""
     look = look and not snap["enc"]
     data = None
     for seg in list(reversed(snap["segs"]))[:2]:     # свежий кусок, при неудаче — предыдущий
@@ -245,6 +275,9 @@ def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None):
                     break
             if not frame:        # ни одного читаемого кадра: шифрованный или пустой поток
                 return "NOVIDEO", b""
+            data = full
+    if look and ocr and frame and STUB_TEXT_RX.search(screen_text(data, ffmpeg_sem)):
+        return "TEXT", b""
     return hashlib.md5(data[:65536]).hexdigest(), frame
 
 
@@ -269,7 +302,7 @@ def deep_check(cfg, chans, spin=None):
         r = snapshot(todo[i][2]["url"], opts, cfg)
         stamp[i] = time.time()
         if r and todo[i][1] == 0:
-            early[i] = segment_probe(r, opts, cfg, True, sem)[1]
+            early[i] = segment_probe(r, opts, cfg, True, sem, ocr=False)[1]
         return r
 
     def snap_second(i):   # полные deep_wait секунд между снимками; представляемся уже как плеер
@@ -290,7 +323,7 @@ def deep_check(cfg, chans, spin=None):
                   "Проверка 3/3: сравниваю кадры, ищу заглушки")
     same = defaultdict(set)
     for (ch, _, _), (digest, _) in zip(todo, probes):
-        if digest and digest not in ("BROKEN", "NOVIDEO"):
+        if digest and digest not in ("BROKEN", "NOVIDEO", "TEXT"):
             same[digest].add(ch["key"])
     for (ch, _, s), a, b, (digest, frame), before in zip(todo, first, second, probes, early):
         if not b:           # «плееру» не отвечает дважды: в Televizo был бы чёрный экран
@@ -298,6 +331,8 @@ def deep_check(cfg, chans, spin=None):
             continue
         if digest == "BROKEN":
             bad[s["url"]] = "broken"
+        elif digest == "TEXT":
+            bad[s["url"]] = "stub"          # на экране «недостаточно средств», «нет подписки» и т. п.
         elif (digest == "NOVIDEO" or is_black(before) and is_black(frame)) and not RADIO_RX.search(
                 " ".join([ch.get("name", "")] + ch.get("src_groups", []))):
             bad[s["url"]] = "black"         # только звук или чёрная картинка в обоих снимках
@@ -323,16 +358,20 @@ def deep_check(cfg, chans, spin=None):
             looked.add(s["url"])
             snap = snapshot(s["url"], s.get("opts", []), cfg)
             digest, frame = segment_probe(snap, s.get("opts", []), cfg, True, sem) if snap else ("BROKEN", b"")
-            if digest not in ("BROKEN", "NOVIDEO") and not is_black(frame):
+            if digest not in ("BROKEN", "NOVIDEO", "TEXT") and not is_black(frame):
                 return
-            bad[s["url"]] = "black" if snap else "dead"
+            bad[s["url"]] = "dead" if not snap else "stub" if digest == "TEXT" else "black"
 
     promoted = [ch for ch in chans.values() if ch["streams"] and ch["streams"][0]["url"] in bad]
     pmap(lambda i: bad_picture(promoted[i]), list(range(len(promoted))), workers, spin, "Проверяю запасные ссылки")
-    if len(bad) > max(10, len(todo) * 0.4):   # слишком много «плохих» — вероятнее сбой сети, чем потоков
-        log.warning("глубокая проверка: подозрительно много плохих потоков (%d из %d), результат не применяю",
-                    len(bad), len(todo))
-        return stats, set()
+    # Слишком много молчащих — вероятнее сбой сети: такие не трогаем. То, что увидели своими глазами
+    # (заглушка, чёрный экран), убираем всегда.
+    network = [u for u, why in bad.items() if why in ("dead", "broken")]
+    if len(network) > max(10, len(todo) * 0.4):
+        log.warning("глубокая проверка: подозрительно много неотвечающих потоков (%d из %d), их не удаляю",
+                    len(network), len(todo))
+        for u in network:
+            del bad[u]
     for k in list(chans):
         ch = chans[k]
         for s in ch["streams"]:
