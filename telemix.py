@@ -11,7 +11,7 @@ telemix.py — Telemix: сам собирает плейлист RU-канало
   sources   источники и m3u.su            finder    поиск новых источников
   cli       команды
 
-Команды для людей: telemix update | status | time
+Команды для людей: telemix playlist-update | full-update | status | time
 (служебные, для установщика: _find-sources и др.)
 Только стандартная библиотека Python 3.8+.
 """

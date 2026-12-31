@@ -5,7 +5,7 @@
 ### Свой плейлист RU-каналов с программой передач
 
 <p>
-  <img alt="версия" src="https://img.shields.io/badge/версия-0.23-2ea44f?style=for-the-badge">
+  <img alt="версия" src="https://img.shields.io/badge/версия-0.24-2ea44f?style=for-the-badge">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.8+-3776AB?style=for-the-badge&logo=python&logoColor=white">
   <img alt="Nginx" src="https://img.shields.io/badge/Nginx-009639?style=for-the-badge&logo=nginx&logoColor=white">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-VPS-FCC624?style=for-the-badge&logo=linux&logoColor=black">
@@ -76,7 +76,8 @@ curl -fsSL https://raw.githubusercontent.com/cryptonoise/telemix/main/telemix.sh
 
 | Команда | Что делает |
 |---|---|
-| `telemix update` | 🔄 обновить каналы и программу прямо сейчас |
+| `telemix playlist-update` | 🔄 обновить каналы и программу прямо сейчас |
+| `telemix full-update` | 🔎 найти новые плейлисты и обновить свой |
 | `telemix status` | 📋 показать состояние: когда было последнее обновление и когда будет следующее |
 | `telemix time` | ⏰ поменять время ежедневного обновления (по умолчанию 03:00) |
 

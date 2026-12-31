@@ -39,12 +39,12 @@ def cmd_update(cfg, args):
             return 0
     ui.banner("Telemix %s — обновление" % VERSION)
     try:
-        if args.nightly and cfg.b("finder_daily") and state.get("channels"):
+        if args.full or (args.nightly and cfg.b("finder_daily") and state.get("channels")):
             ui.stage(0, "Поиск новых источников")
             try:
                 nightly_search(cfg, state)
             except Exception as e:    # поиск не должен мешать обновлению плейлиста
-                log.error("ночной поиск: %s", e, exc_info=True)
+                log.error("поиск источников: %s", e, exc_info=True)
                 ui.item("Поиск не удался: %s" % err_str(e), "warn")
         ui.stage(1, "Источники плейлистов")
         srcconf.migrate()
@@ -238,7 +238,7 @@ def follow_update():
     summary = load_json(STATE_FILE, {}).get("summary", {})
     ok = summary.get("status") == "ok"
     msg = "Обновление закончено: каналов %d" % summary.get("channels", 0) if ok else (
-        summary.get("message") or "Обновление завершилось без результата. Запустите: telemix update")
+        summary.get("message") or "Обновление завершилось без результата. Запустите: telemix playlist-update")
     ui.item(msg, "ok" if ok else "err")
     return 0 if ok else 2
 
@@ -251,11 +251,11 @@ def apply_timers(cfg):
     has_systemd = os.path.isdir("/run/systemd/system") and shutil.which("systemctl")
     if not has_systemd:
         atomic_write("/etc/cron.d/telemix", "# Создано Telemix — меняется командой: telemix time\n"
-                     "%d %d * * * root /usr/local/bin/telemix update --nightly >> %s 2>&1\n" % (mm, hh, LOG_FILE))
+                     "%d %d * * * root /usr/local/bin/telemix playlist-update --nightly >> %s 2>&1\n" % (mm, hh, LOG_FILE))
         return "cron: %s в %02d:%02d" % (every(cfg), hh, mm)
     atomic_write("/etc/systemd/system/telemix-update.service", (
         "[Unit]\nDescription=Telemix: ежедневное обновление\nAfter=network-online.target\n"
-        "Wants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/telemix update --nightly\n"
+        "Wants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/telemix playlist-update --nightly\n"
         "Nice=10\nTimeoutStartSec=8h\n"))
     atomic_write("/etc/systemd/system/telemix-update.timer", (
         "[Unit]\nDescription=Telemix: ночное обновление в %02d:%02d\n\n[Timer]\n"
@@ -357,9 +357,12 @@ def main():
         return hidden_command(sys.argv[1:])
     ap = argparse.ArgumentParser(prog="telemix", description="Telemix v%s" % VERSION)
     sub = ap.add_subparsers(dest="cmd", metavar="команда")
-    p = sub.add_parser("update", help="обновить каналы и программу передач прямо сейчас")
-    p.add_argument("--no-epg", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--nightly", action="store_true", help=argparse.SUPPRESS)
+    for name, full, text in (("playlist-update", False, "обновить каналы и программу передач прямо сейчас"),
+                             ("full-update", True, "найти новые плейлисты и обновить свой")):
+        p = sub.add_parser(name, help=text)
+        p.set_defaults(full=full)
+        p.add_argument("--no-epg", action="store_true", help=argparse.SUPPRESS)
+        p.add_argument("--nightly", action="store_true", help=argparse.SUPPRESS)
     sub.add_parser("status", help="состояние, когда было последнее обновление и когда будет следующее")
     p = sub.add_parser("time", help="изменить время ежедневного обновления (по умолчанию 03:00)")
     p.add_argument("value", nargs="?", help="например 04:30")
@@ -383,7 +386,7 @@ def main():
         try:
             return follow_update()
         except KeyboardInterrupt:
-            print("\n  Показ закрыт, обновление продолжается. Посмотреть снова: telemix update")
+            print("\n  Показ закрыт, обновление продолжается. Посмотреть снова: telemix playlist-update")
             return 130
     except KeyboardInterrupt:
         sys.stdout.write("\r\033[2K\033[?25h\n  Обновление прервано, прежний плейлист не изменён.\n")

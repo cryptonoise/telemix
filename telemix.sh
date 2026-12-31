@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.23"
+VERSION="0.24"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -284,7 +284,8 @@ maybe_rollback() {
 # ---------------------------- справка по командам ----------------------------
 show_commands() {
   STAGE_N=0; stage "Служебные команды"
-  printf '  %stelemix update%s   обновить каналы и программу передач прямо сейчас\n' "$C_B" "$C_N"
+  printf '  %stelemix playlist-update%s   обновить каналы и программу передач прямо сейчас\n' "$C_B" "$C_N"
+  printf '  %stelemix full-update%s       найти новые плейлисты и обновить свой\n' "$C_B" "$C_N"
   printf '  %stelemix status%s   состояние: когда было последнее обновление и когда будет следующее\n' "$C_B" "$C_N"
   printf '  %stelemix time%s     изменить время ежедневного обновления (по умолчанию 03:00)\n' "$C_B" "$C_N"
   printf '\n  Этот установщик (меню) можно открыть снова той же командой, которой вы ставили Telemix.\n'
@@ -554,8 +555,8 @@ build_playlist() {  # идёт на переднем плане: этапы и �
   stage "Сборка плейлиста"
   info "Обычно это занимает несколько десятков минут. Не закрывайте окно."
   # </dev/null обязательно: при «curl | bash» в stdin лежит сам скрипт
-  if "$BIN" update </dev/null && playlist_ready; then PLAYLIST_OK=1
-  else warn "Плейлист собрать не удалось. Причина выше и в telemix status. Повторить: telemix update"; fi
+  if "$BIN" playlist-update </dev/null && playlist_ready; then PLAYLIST_OK=1
+  else warn "Плейлист собрать не удалось. Причина выше и в telemix status. Повторить: telemix playlist-update"; fi
   printf '\e[?25h'          # вернуть курсор, если обновление оборвалось посреди анимации
 }
 
@@ -566,7 +567,8 @@ final_screen() {  # final_screen URL
   printf '%s\n' "$C_N"
   [ "$PLAYLIST_OK" = 1 ] && info "Каналов в плейлисте: $(grep -c '^#EXTINF' "$WWW_DIR/playlist.m3u")"
   printf '    %stelemix status%s   состояние и время следующего обновления\n' "$C_B" "$C_N"
-  printf '    %stelemix update%s   обновить прямо сейчас\n' "$C_B" "$C_N"
+  printf '    %stelemix playlist-update%s   обновить прямо сейчас\n' "$C_B" "$C_N"
+  printf '    %stelemix full-update%s       найти новые и обновить\n' "$C_B" "$C_N"
   printf '    %stelemix time%s     поменять время обновления (сейчас %s)\n' "$C_B" "$C_N" "$(cfg_get update_time)"
   printf '  Чтобы открыть это меню снова — запустите установку той же командой.\n\n'
 }
@@ -763,13 +765,13 @@ apply_upgrade() {   # выполняется уже новой версией с
   ROLLBACK_ARMED=0
   if ! playlist_ready; then build_playlist; fi
   printf '\n%s' "$C_G"; line 58; printf '\n  Telemix обновлён до версии %s. Настройки и данные сохранены.\n' "$VERSION"; line 58; printf '%s\n' "$C_N"
-  info "Чтобы применить новые правила отбора к плейлисту: пункт «Обновить плейлист» или telemix update"
+  info "Чтобы применить новые правила отбора к плейлисту: пункт «Обновить плейлист» или telemix playlist-update"
 }
 
 # ---------------------------- обновление плейлиста из меню -------------------
-update_playlist() {  # то же, что telemix update: этапы, анимацию и время показывает сам telemix
+update_playlist() {  # то же, что telemix playlist-update: этапы, анимацию и время показывает сам telemix
   [ -x "$BIN" ] || { warn "Команда telemix не найдена — выберите «Обновить Telemix»"; return 0; }
-  "$BIN" update </dev/null || warn "Обновление не удалось. Подробности: telemix status"
+  "$BIN" playlist-update </dev/null || warn "Обновление не удалось. Подробности: telemix status"
   printf '\e[?25h'          # вернуть курсор, если обновление оборвалось посреди анимации
 }
 

@@ -95,7 +95,7 @@ def status_text(cfg, state):
     nxt = next_run(cfg)
     lines = ["## Telemix %s" % VERSION]
     if not last:
-        lines += ["Обновлений ещё не было. Первое пройдёт по расписанию или командой: telemix update", "",
+        lines += ["Обновлений ещё не было. Первое пройдёт по расписанию или командой: telemix playlist-update", "",
                   "## Расписание", "Следующее обновление: %s (через %s)" % (nxt.strftime("%Y-%m-%d %H:%M"),
                                                                        human_delta(nxt - datetime.now())),
                   "Изменить время: telemix time"]

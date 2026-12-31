@@ -300,7 +300,7 @@ class StaticPicture(unittest.TestCase):
 
 
 class Update(unittest.TestCase):
-    """Полный прогон «telemix update» на тестовом сервере."""
+    """Полный прогон «telemix playlist-update» на тестовом сервере."""
 
     def test_end_to_end(self):
         srv, base = mockserver.start()
@@ -317,7 +317,7 @@ class Update(unittest.TestCase):
             with open(os.path.join(home, "config", "sources.conf"), "w") as f:
                 f.write("[trusted]\n" + base + "/list.m3u\n")
             env = dict(os.environ, TELEMIX_HOME=home, TELEMIX_WWW=www)
-            run = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "update"], env=env,
+            run = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "playlist-update"], env=env,
                                  capture_output=True, text=True, timeout=240)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             with open(os.path.join(www, "playlist_full.m3u"), encoding="utf-8") as f:
@@ -337,12 +337,12 @@ class Update(unittest.TestCase):
                 f.write("[trusted]\n" + base + "/list2.m3u\n")
             with open(os.path.join(home, "config", "telemix.conf"), "a", encoding="utf-8") as f:
                 f.write("\nfinder_daily = no\n")
-            skip = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "update", "--nightly"], env=env,
+            skip = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "playlist-update", "--nightly"], env=env,
                                   capture_output=True, text=True, timeout=60)
             self.assertEqual((skip.returncode, checked()), (0, first), "в тот же день ночной запуск пропускается")
             with open(os.path.join(home, "config", "telemix.conf"), "a", encoding="utf-8") as f:
                 f.write("\nupdate_days = 0\n")
-            run = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "update", "--nightly"], env=env,
+            run = subprocess.run([sys.executable, os.path.join(ROOT, "telemix.py"), "playlist-update", "--nightly"], env=env,
                                  capture_output=True, text=True, timeout=240)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             with open(os.path.join(www, "playlist_full.m3u"), encoding="utf-8") as f:
