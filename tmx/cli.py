@@ -121,8 +121,10 @@ def cmd_update(cfg, args):
                 sp.set("Уточняю качество потоков")
                 apply_ffprobe(cfg, chans, sp)
         annotate(chans, state, cfg.i("update_days") * 86400 + 7200, cfg.b("drm_skip"))
+        if cfg.b("deep_check") and not shutil.which("ffmpeg"):
+            ui.item("ffmpeg не найден — чёрный экран и заглушки не распознаются", "warn")
         with ui.spin("Ищу зависшие потоки и заглушки") as sp:
-            health_stats, bad_urls = deep_check(cfg, chans, sp)
+            health_stats, bad_urls = deep_check(cfg, chans, sp, order=sort_streams)
             sp.done_text("Убрано неоткрывающихся: %d, зависших: %d, заглушек: %d; стоп-кадров отодвинуто: %d" % (
                 health_stats["broken"] + health_stats["dead"] + health_stats["black"], health_stats["frozen"], health_stats["stub"], health_stats["static"]))
         stats.update(health_stats)

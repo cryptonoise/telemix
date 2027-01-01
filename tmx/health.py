@@ -146,7 +146,8 @@ def snapshot(url, opts, cfg):
             seq = re.search(r"#EXT-X-MEDIA-SEQUENCE:(\d+)", text)
             tgt = re.search(r"#EXT-X-TARGETDURATION:(\d+)", text)
             key = re.search(r'#EXT-X-KEY:METHOD=AES-128,[^\n]*?URI="([^"]+)"', text)
-            return {"key": urljoin(cur, key.group(1)) if key else "", "seq": seq.group(1) if seq else "", "segs": segs[-3:], "target": int(tgt.group(1)) if tgt else 0,
+            init = re.search(r'#EXT-X-MAP:[^\n]*?URI="([^"]+)"', text)
+            return {"init": urljoin(cur, init.group(1)) if init else "", "key": urljoin(cur, key.group(1)) if key else "", "seq": seq.group(1) if seq else "", "segs": segs[-3:], "target": int(tgt.group(1)) if tgt else 0,
                     "end": "#EXT-X-ENDLIST" in text, "enc": enc, "url": cur,
                     "total": sum(float(x) for x in re.findall(r"#EXTINF:([\d.]+)", text))}
     except Exception as e:
@@ -167,21 +168,71 @@ def almost_still(a, b):
     return sum(1 for x, y in zip(a, b) if abs(x - y) <= 6) >= 0.9 * len(a)
 
 
-def first_frame(data, ffmpeg_sem=None):
-    """Первый кадр куска видео, уменьшенный до 32x18 в оттенках серого (b'' — не получилось)."""
-    if not shutil.which("ffmpeg"):
-        return b""
+FRAME = 32 * 18
+
+
+def _ffmpeg_frames(args, ffmpeg_sem, count, timeout):
+    """Кадры 32x18 в оттенках серого, по два на секунду видео."""
+    out = b""
     try:
-        with tempfile.NamedTemporaryFile(prefix="telemix-seg-") as f:   # не через канал: ffmpeg читает не всё
-            f.write(data)
-            f.flush()
-            with (ffmpeg_sem or threading.BoundedSemaphore(1)):
-                out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", f.name, "-an",
-                                      "-frames:v", "1", "-vf", "scale=32:18,format=gray", "-f", "rawvideo", "pipe:1"],
-                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout
-        return out[:32 * 18] if len(out) >= 32 * 18 else b""
+        with (ffmpeg_sem or threading.BoundedSemaphore(1)):
+            out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1"] + args +
+                                 ["-an", "-vf", "fps=2,scale=32:18,format=gray", "-frames:v", str(count),
+                                  "-f", "rawvideo", "pipe:1"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout).stdout
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout or b""
     except (OSError, subprocess.SubprocessError):
-        return b""
+        pass
+    return [out[i:i + FRAME] for i in range(0, len(out) - FRAME + 1, FRAME)]
+
+
+def video_frames(data, ffmpeg_sem=None, count=10):
+    """Несколько кадров из скачанного куска видео ([] — декодировать не получилось)."""
+    if not shutil.which("ffmpeg"):
+        return []
+    with tempfile.NamedTemporaryFile(prefix="telemix-seg-") as f:   # не через канал: ffmpeg читает не всё
+        f.write(data)
+        f.flush()
+        return _ffmpeg_frames(["-i", f.name], ffmpeg_sem, count, 30)
+
+
+def url_frames(url, hdrs, ffmpeg_sem=None, count=10):
+    """Кадры прямо по ссылке: шифрованный HLS (AES-128) ffmpeg расшифровывает сам."""
+    if not shutil.which("ffmpeg"):
+        return []
+    args = ["-rw_timeout", "8000000", "-user_agent", hdrs["User-Agent"]]
+    extra = "".join("%s: %s\r\n" % (k, hdrs[k]) for k in ("Referer", "Origin") if k in hdrs)
+    if extra:
+        args += ["-headers", extra]
+    return _ffmpeg_frames(args + ["-allowed_extensions", "ALL", "-t", "6", "-i", url], ffmpeg_sem, count, 30)
+
+
+def first_frame(data, ffmpeg_sem=None):
+    """Первый кадр куска видео (b'' — не получилось)."""
+    frames = video_frames(data, ffmpeg_sem, 1)
+    return frames[0] if frames else b""
+
+
+def is_blank(frame):
+    """Чёрный или одноцветный кадр (в том числе с мелким значком в углу)."""
+    if not frame:
+        return False
+    mid = sorted(frame)[len(frame) // 2]
+    return is_black(frame) or sum(1 for x in frame if abs(x - mid) <= 6) >= 0.97 * len(frame)
+
+
+def black_screen(before, now, relax=False):
+    """Пустой экран по кадрам двух снимков. Один-единственный кадр ничего не доказывает:
+    это может быть затемнение между передачами."""
+    frames = list(before) + list(now)
+    if not now or len(frames) < 2 or (not before and len(now) < 3):
+        return False
+    if all(is_blank(f) for f in frames):
+        return True
+    # чёрный фон с логотипом или надписью: светлого меньше 10% и картинка не движется
+    return (not relax and len(frames) >= 3
+            and all(sum(1 for x in f if x > 32) < 0.10 * len(f) and almost_still(frames[0], f) for f in frames))
 
 
 def screen_text(data, ffmpeg_sem=None):
@@ -234,68 +285,101 @@ def audio_only(data):
         return False
 
 
-def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None, ocr=True):
-    """(отпечаток начала свежего куска, его первый кадр — только для основного потока канала).
+def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None, ocr=True, limit=HEAD):
+    """(отпечаток начала свежего куска, кадры из него — только если look).
     Отпечаток BROKEN — куски не скачиваются или в них не видео, NOVIDEO — только звук, TEXT — надпись заглушки."""
-    look = look and not snap["enc"]
     data = None
     for seg in list(reversed(snap["segs"]))[:2]:     # свежий кусок, при неудаче — предыдущий
         try:
-            data, _ = _get(seg, hdrs_from_opts(opts, cfg), HEAD if look else 65536, cfg.i("timeout"))
+            data, _ = _get(seg, hdrs_from_opts(opts, cfg), limit if look and not snap["enc"] else 65536, cfg.i("timeout"))
         except Exception as e:
             log.info("кусок не скачался %s: %s", seg[:80], e)
             continue
         if len(data) >= 752:
             break
     if data is None or len(data) < 752:      # плейлист отвечает, а видео не отдаётся
-        return "BROKEN", b""
+        return "BROKEN", []
     if snap["enc"] and snap.get("key"):
         try:
             key, _ = _get(snap["key"], hdrs_from_opts(opts, cfg), 64, cfg.i("timeout"))
         except Exception:
             key = b""
         if len(key) != 16:       # без ключа плеер будет крутить колесо бесконечно
-            return "BROKEN", b""
+            return "BROKEN", []
     elif not snap["enc"] and not looks_media(data):
-        return "BROKEN", b""     # вместо видео — страница с ошибкой или мусор
+        return "BROKEN", []     # вместо видео — страница с ошибкой или мусор
+    if snap["enc"]:      # картинку шифрованного потока смотрим по ссылке: ffmpeg сам берёт ключ
+        frames = url_frames(snap["url"], hdrs_from_opts(opts, cfg), ffmpeg_sem) if look else []
+        return hashlib.md5(data[:65536]).hexdigest(), frames
     if len(data) < 16384:
-        return "", b""
-    frame = first_frame(data, ffmpeg_sem) if look else b""
-    if look and not frame and shutil.which("ffmpeg"):
-        if audio_only(data):
-            return "NOVIDEO", b""
-        if data[:1] == b"G":     # MPEG-TS; куски fMP4 без заголовка не декодируются, их не судим
+        return "", []
+    init = b""
+    if look and snap.get("init"):        # fMP4 без заголовка не декодируется
+        try:
+            init, _ = _get(snap["init"], hdrs_from_opts(opts, cfg), 1 << 20, cfg.i("timeout"))
+        except Exception:
+            pass
+    frames = video_frames(init + data, ffmpeg_sem) if look else []
+    if look and not frames and shutil.which("ffmpeg"):
+        if audio_only(init + data):
+            return "NOVIDEO", []
+        if data[:1] == b"G" or init:
             for seg in list(reversed(snap["segs"]))[:2]:
                 try:
                     full, _ = _get(seg, hdrs_from_opts(opts, cfg), FULL, cfg.i("timeout"))
                 except Exception:
                     continue
-                frame = first_frame(full, ffmpeg_sem)
-                if frame:
+                frames = video_frames(init + full, ffmpeg_sem)
+                if frames:
+                    data = full
                     break
-            if not frame:        # ни одного читаемого кадра: шифрованный или пустой поток
-                return "NOVIDEO", b""
-            data = full
-    if look and ocr and frame and STUB_TEXT_RX.search(screen_text(data, ffmpeg_sem)):
-        return "TEXT", b""
-    return hashlib.md5(data[:65536]).hexdigest(), frame
+            if not frames:        # ни одного читаемого кадра: шифрованный или пустой поток
+                return "NOVIDEO", []
+    if look and ocr and frames and STUB_TEXT_RX.search(screen_text(init + data, ffmpeg_sem)):
+        return "TEXT", []
+    return hashlib.md5(data[:65536]).hexdigest(), frames
 
 
-def deep_check(cfg, chans, spin=None):
+def direct_probe(url, opts, cfg, ffmpeg_sem=None, limit=2 << 20):
+    """То же для прямых (не HLS) потоков: MPEG-TS и подобных."""
+    try:
+        data, _ = _get(url, hdrs_from_opts(opts, cfg), limit, cfg.i("timeout"))
+    except Exception as e:
+        log.info("прямой поток не ответил %s: %s", url[:80], e)
+        return "DEAD", []
+    if len(data) < 752 or not looks_media(data) and data.lstrip()[:1] == b"<":
+        return "BROKEN", []
+    frames = video_frames(data, ffmpeg_sem)
+    if not frames:
+        return ("NOVIDEO" if shutil.which("ffmpeg") and audio_only(data) else ""), []
+    if STUB_TEXT_RX.search(screen_text(data, ffmpeg_sem)):
+        return "TEXT", []
+    return hashlib.md5(data[:65536]).hexdigest(), frames
+
+
+def _radio(ch):
+    return bool(RADIO_RX.search(" ".join([ch.get("name", "")] + list(ch.get("src_groups", [])))))
+
+
+def deep_check(cfg, chans, spin=None, order=None):
     """Убирает зависшие потоки и заглушки, подозрительные (стоп-кадр) опускает вниз.
     Возвращает (счётчики, множество плохих ссылок)."""
     stats, bad = {"frozen": 0, "stub": 0, "static": 0, "dead": 0, "broken": 0, "black": 0}, {}
+    if order:                     # первой должна стоять та ссылка, что пойдёт в плейлист
+        for ch in chans.values():
+            order(ch["streams"])
     todo = [(ch, i, s) for ch in chans.values() for i, s in enumerate(ch["streams"])
             if s.get("kind") == "hls" and not VOD_RX.search(s["url"])]
-    if not cfg.b("deep_check") or not todo:
+    if not cfg.b("deep_check") or not chans:
         return stats, set()
     n, wait, workers = len(todo), cfg.f("deep_wait"), cfg.i("deep_workers")
     ffmpeg_n = cfg.i("deep_ffmpeg") or min(8, max(2, (os.cpu_count() or 2) * 2))
     sem = threading.BoundedSemaphore(ffmpeg_n)
     stamp = [0.0] * n
+    limit = max(1, cfg.i("deep_static_mb")) << 20
     ids = list(range(n))
 
-    early = [b""] * n   # кадр из первого снимка
+    early = [[]] * n   # кадры из первого снимка
 
     def snap_first(i):
         opts = todo[i][2].get("opts", [])
@@ -318,14 +402,14 @@ def deep_check(cfg, chans, spin=None):
     first = pmap(snap_first, ids, workers, spin, "Проверка 1/3: первый снимок плейлистов")
     second = pmap(snap_second, ids, workers, spin,
                   "Проверка 2/3: повторный снимок (через %d с)" % wait)
-    probes = pmap(lambda i: segment_probe(second[i], todo[i][2].get("opts", []), cfg, todo[i][1] == 0, sem)
-                  if second[i] else ("", b""), ids, workers, spin,
+    probes = pmap(lambda i: segment_probe(second[i], todo[i][2].get("opts", []), cfg, todo[i][1] == 0, sem, limit=limit)
+                  if second[i] else ("", []), ids, workers, spin,
                   "Проверка 3/3: сравниваю кадры, ищу заглушки")
     same = defaultdict(set)
     for (ch, _, _), (digest, _) in zip(todo, probes):
         if digest and digest not in ("BROKEN", "NOVIDEO", "TEXT"):
             same[digest].add(ch["key"])
-    for (ch, _, s), a, b, (digest, frame), before in zip(todo, first, second, probes, early):
+    for (ch, _, s), a, b, (digest, frames), before in zip(todo, first, second, probes, early):
         if not b:           # «плееру» не отвечает дважды: в Televizo был бы чёрный экран
             bad[s["url"]] = "dead"
             continue
@@ -333,8 +417,8 @@ def deep_check(cfg, chans, spin=None):
             bad[s["url"]] = "broken"
         elif digest == "TEXT":
             bad[s["url"]] = "stub"          # на экране «недостаточно средств», «нет подписки» и т. п.
-        elif (digest == "NOVIDEO" or is_black(before) and is_black(frame)) and not RADIO_RX.search(
-                " ".join([ch.get("name", "")] + ch.get("src_groups", []))):
+        elif (digest == "NOVIDEO" or black_screen(before, frames, bool(RELAX_RX.search(ch.get("name", "")))))\
+                and not _radio(ch):
             bad[s["url"]] = "black"         # только звук или чёрная картинка в обоих снимках
         elif b["end"] and not RELAX_RX.search(ch.get("name", "")):
             bad[s["url"]] = "stub"          # у эфира нет конца: это фильм или заглушка
@@ -342,34 +426,59 @@ def deep_check(cfg, chans, spin=None):
             bad[s["url"]] = "stub"          # одно и то же видео на трёх и более разных каналах
         elif a and not b["end"] and 0 < b["target"] * 2 <= cfg.f("deep_wait") and (a["seq"], a["segs"]) == (b["seq"], b["segs"]):
             bad[s["url"]] = "frozen"
-        elif a and a["segs"][-1] != b["segs"][-1] and almost_still(before, frame):
+        elif a and a["segs"][-1] != b["segs"][-1] and before and frames and almost_still(before[0], frames[0]):
             s["suspect"] = True
             stats["static"] += 1
-    # если основная ссылка канала отсеяна, проверяем картинку у той, что встала на её место
+    # Порядок ссылок после проверки меняется. Картинку должна пройти именно та, что окажется первой.
+    # Сюда же попадают прямые (не HLS) потоки.
     looked = set(s["url"] for _, i, s in todo if i == 0)
 
-    def bad_picture(ch):
-        for s in ch["streams"]:
-            if s["url"] in bad:
-                continue
-            if s["url"] in looked or s.get("kind") != "hls" or VOD_RX.search(s["url"]) or RADIO_RX.search(
-                    " ".join([ch.get("name", "")] + ch.get("src_groups", []))):
-                return
-            looked.add(s["url"])
-            snap = snapshot(s["url"], s.get("opts", []), cfg)
-            digest, frame = segment_probe(snap, s.get("opts", []), cfg, True, sem) if snap else ("BROKEN", b"")
-            if digest not in ("BROKEN", "NOVIDEO", "TEXT") and not is_black(frame):
-                return
-            bad[s["url"]] = "dead" if not snap else "stub" if digest == "TEXT" else "black"
+    def top(ch):
+        live = [s for s in ch["streams"] if s["url"] not in bad]
+        if order:
+            order(live)
+        return live[0] if live else None
 
-    promoted = [ch for ch in chans.values() if ch["streams"] and ch["streams"][0]["url"] in bad]
-    pmap(lambda i: bad_picture(promoted[i]), list(range(len(promoted))), workers, spin, "Проверяю запасные ссылки")
+    def unchecked(s, ch):
+        return (s and s["url"] not in looked and s.get("kind") in ("hls", "http")
+                and not VOD_RX.search(s["url"]) and not _radio(ch))
+
+    def verify(ch):
+        s = top(ch)
+        while unchecked(s, ch):
+            looked.add(s["url"])
+            url, opts = s["url"], s.get("opts", [])
+            relax = bool(RELAX_RX.search(ch.get("name", "")))
+            if s["kind"] == "hls":
+                snap = snapshot(url, opts, cfg)
+                if not snap:
+                    bad[url] = "dead"
+                    s = top(ch)
+                    continue
+                digest, frames = segment_probe(snap, opts, cfg, True, sem, limit=limit)
+            else:
+                digest, frames = direct_probe(url, opts, cfg, sem, limit)
+            if digest == "DEAD":
+                bad[url] = "dead"
+            elif digest == "BROKEN":
+                bad[url] = "broken"
+            elif digest == "TEXT":
+                bad[url] = "stub"
+            elif digest == "NOVIDEO" or black_screen([], frames, relax):
+                bad[url] = "black"
+            elif not frames or all(is_blank(f) for f in frames):
+                s["suspect"] = True      # картинку увидеть не удалось — уступает проверенным
+            s = top(ch)
+
+    pending = [ch for ch in chans.values() if unchecked(top(ch), ch)]
+    pmap(lambda i: verify(pending[i]), list(range(len(pending))), workers, spin,
+         "Проверяю картинку у ссылок, идущих в плейлист")
     # Слишком много молчащих — вероятнее сбой сети: такие не трогаем. То, что увидели своими глазами
     # (заглушка, чёрный экран), убираем всегда.
     network = [u for u, why in bad.items() if why in ("dead", "broken")]
-    if len(network) > max(10, len(todo) * 0.4):
+    if len(network) > max(10, len(looked | set(x["url"] for _, _, x in todo)) * 0.4):
         log.warning("глубокая проверка: подозрительно много неотвечающих потоков (%d из %d), их не удаляю",
-                    len(network), len(todo))
+                    len(network), len(looked))
         for u in network:
             del bad[u]
     for k in list(chans):

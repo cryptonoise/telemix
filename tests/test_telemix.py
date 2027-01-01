@@ -299,6 +299,43 @@ class StaticPicture(unittest.TestCase):
         self.assertFalse(health.almost_still(a, b))
 
 
+class BlackScreen(unittest.TestCase):
+    def test_logo_on_black(self):
+        logo = bytes([200]) * 40 + bytes([0]) * 536          # значок на 7% кадра
+        self.assertFalse(health.is_black(logo))
+        self.assertTrue(health.black_screen([logo], [logo, logo]))
+        self.assertTrue(health.black_screen([], [logo, logo, logo]))
+
+    def test_solid_colour_and_single_frame(self):
+        green, black = bytes([150]) * 576, bytes(576)
+        self.assertTrue(health.black_screen([], [green] * 3))
+        self.assertFalse(health.black_screen([], [black]))   # одно затемнение — не приговор
+
+    def test_moving_dark_scene_survives(self):
+        a = bytes([200]) * 40 + bytes([0]) * 536
+        b = bytes([0]) * 300 + bytes([25]) * 236 + bytes([200]) * 40
+        self.assertFalse(health.black_screen([a], [b, a]))
+
+    def test_published_link_is_verified(self):
+        """Ссылка, поднявшаяся наверх после проверки, тоже смотрится — и прямые потоки тоже."""
+        streams = [{"url": "http://a/1", "kind": "http", "opts": []}, {"url": "http://a/2", "kind": "http", "opts": []}]
+        chans = {"x": {"name": "Канал", "key": "x", "src_groups": [], "streams": streams}}
+        frame = bytes(range(256)) * 2 + bytes(64)
+        old = health.direct_probe
+        health.direct_probe = lambda url, *a, **k: ("NOVIDEO", []) if url.endswith("1") else ("ok", [frame])
+
+        class C:
+            def b(self, k): return True
+            def i(self, k): return 2
+            def f(self, k): return 0
+        try:
+            stats, bad = health.deep_check(C(), chans)
+        finally:
+            health.direct_probe = old
+        self.assertEqual(bad, {"http://a/1"})
+        self.assertEqual(chans["x"]["streams"][0]["url"], "http://a/2")
+
+
 class Update(unittest.TestCase):
     """Полный прогон «telemix playlist-update» на тестовом сервере."""
 
