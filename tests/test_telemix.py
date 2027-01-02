@@ -268,11 +268,15 @@ class StaticPicture(unittest.TestCase):
             srv.server_close()
 
     def test_stub_text(self):
-        for text in ("Недостаточно средств", "Нет активной подписки", "Подписка закончилась"):
-            self.assertTrue(health.STUB_TEXT_RX.search(text), text)
-        for text in ("Нет прав для Просмотра! Купите подписку.", "НЕТ ПРАВ ДЛЯ ПРОСМОТРА", "Купите подписку"):
-            self.assertTrue(health.STUB_TEXT_RX.search(text), text)
-        self.assertFalse(health.STUB_TEXT_RX.search("Подписывайтесь на наш канал"))
+        for phrase in health.STUB_PHRASES:
+            text = " ".join(w.split("|")[0] for w in phrase.split())
+            self.assertTrue(health.is_stub_text(text), phrase)
+        for text in ("Нет прав для\nПросмотра!\nКупите подписку.", "НЕТ ПРАВ, ДЛЯ... ПРОСМОТРА", "Купить подписку?",
+                     "Нет активных подписок", "Вашей подписки - истёк срок. Подписка: истекла!", "Пополните, баланс",
+                     "Доступ - ЗАПРЕЩЁН", "Ваш аккаунт заблокирован", "Subscription has expired."):
+            self.assertTrue(health.is_stub_text(text), text)
+        for text in ("Подписывайтесь на наш канал", "Права человека: просмотр передачи", "Скупить подписи"):
+            self.assertFalse(health.is_stub_text(text), text)
         for url in ("http://cdntv.online/low/mwjiaxhzte/1095.m3u8",
                     "http://rr2.tvdosug.net/~201af66d572197816b137775813348e2276/1662/hlsx/pl.m3u8"):
             self.assertTrue(health.SHARED_KEY_RX.match(url), url)

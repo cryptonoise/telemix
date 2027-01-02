@@ -29,13 +29,37 @@ PATH_EXP_RX = re.compile(r"/[A-Za-z0-9_-]{16,},(\d{10})(?=/)")
 SHARED_KEY_RX = re.compile(r"^https?://(?:[^/]+/iptv/[A-Z0-9]{12,32}/\d+/index\.m3u8"
                            r"|(?:[^/]*\.)?cdntv\.online/[^/]+/[a-z0-9]{8,32}/\d+\.m3u8"
                            r"|(?:[^/]*\.)?tvdosug\.net/~)")
-# надписи на заглушках платных сервисов (распознаются на кадре, если есть tesseract)
-STUB_TEXT_RX = re.compile(
-    r"недостаточно\s+средств|нет\s+активн\w+\s+подписк|подписк\w+\s+(?:не\s*активн|не\s*оплачен|законч|ист[её]к|отключ|приостанов)"
-    r"|пополните\s+(?:баланс|сч[её]т)|оплатите\s+(?:подписк|услуг|доступ)|доступ\s+(?:запрещ|закрыт|заблокирован|ограничен|приостановлен)"
-    r"|(?:аккаунт|ключ|плейлист)\s+(?:заблокирован|не\s*действ|недейств|устарел)|срок\s+(?:действия|подписки)\s+ист[её]к"
-    r"|нет\s+прав\s+(?:для|на)\s+просмотр|купите\s+подписку"
-    r"|no\s+active\s+subscription|subscription\s+(?:has\s+)?expired|insufficient\s+funds", re.I)
+# Надписи на заглушках платных сервисов (читаются с кадра, если есть tesseract). Любой строки достаточно.
+# Слово — это начало слова (окончания любые), «а|б» — варианты. Знаки препинания, регистр,
+# переносы строк и «ё» не важны. Чтобы добавить надпись, допишите строку.
+STUB_PHRASES = (
+    "недостаточн средств",
+    "средств недостаточн",
+    "нет активн подписк",
+    "подписк неактивн|неоплачен|законч|истек|отключ|приостанов",
+    "подписк не активн|оплачен",
+    "пополни баланс|счет",
+    "оплати подписк|услуг|доступ",
+    "купи подписк",
+    "нет прав для|на просмотр",
+    "доступ запрещ|закрыт|заблокирован|ограничен|приостановлен",
+    "аккаунт|ключ|плейлист заблокирован|недейств|устарел",
+    "аккаунт|ключ|плейлист не действ",
+    "срок действ|подписк истек",
+    "no active subscription",
+    "subscription expired",
+    "subscription has expired",
+    "insufficient funds",
+)
+STUB_TEXT_RX = re.compile(r"\b(?:%s)" % "|".join(
+    " ".join(r"(?:%s)\w*" % word for word in phrase.split()) for phrase in STUB_PHRASES))
+
+
+def is_stub_text(text):
+    words = re.sub(r"[\W_]+", " ", text.lower().replace("ё", "е"))
+    return bool(STUB_TEXT_RX.search(words))
+
+
 RADIO_RX = re.compile(r"радио|radio|(?<![a-zа-я])(?:fm|фм)(?![a-zа-я])", re.I)
 
 
@@ -336,7 +360,7 @@ def segment_probe(snap, opts, cfg, look, ffmpeg_sem=None, ocr=True, limit=HEAD):
                     break
             if not frames:        # ни одного читаемого кадра: шифрованный или пустой поток
                 return "NOVIDEO", []
-    if look and ocr and frames and STUB_TEXT_RX.search(screen_text(init + data, ffmpeg_sem)):
+    if look and ocr and frames and is_stub_text(screen_text(init + data, ffmpeg_sem)):
         return "TEXT", []
     return hashlib.md5(data[:65536]).hexdigest(), frames
 
@@ -353,7 +377,7 @@ def direct_probe(url, opts, cfg, ffmpeg_sem=None, limit=2 << 20):
     frames = video_frames(data, ffmpeg_sem)
     if not frames:
         return ("NOVIDEO" if shutil.which("ffmpeg") and audio_only(data) else ""), []
-    if STUB_TEXT_RX.search(screen_text(data, ffmpeg_sem)):
+    if is_stub_text(screen_text(data, ffmpeg_sem)):
         return "TEXT", []
     return hashlib.md5(data[:65536]).hexdigest(), frames
 
