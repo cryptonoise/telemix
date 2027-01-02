@@ -270,6 +270,8 @@ class StaticPicture(unittest.TestCase):
     def test_stub_text(self):
         for text in ("Недостаточно средств", "Нет активной подписки", "Подписка закончилась"):
             self.assertTrue(health.STUB_TEXT_RX.search(text), text)
+        for text in ("Нет прав для Просмотра! Купите подписку.", "НЕТ ПРАВ ДЛЯ ПРОСМОТРА", "Купите подписку"):
+            self.assertTrue(health.STUB_TEXT_RX.search(text), text)
         self.assertFalse(health.STUB_TEXT_RX.search("Подписывайтесь на наш канал"))
         for url in ("http://cdntv.online/low/mwjiaxhzte/1095.m3u8",
                     "http://rr2.tvdosug.net/~201af66d572197816b137775813348e2276/1662/hlsx/pl.m3u8"):

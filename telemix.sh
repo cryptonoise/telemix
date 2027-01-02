@@ -14,7 +14,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-VERSION="0.25"
+VERSION="0.26"
 REPO_URL="${TELEMIX_REPO_URL:-https://github.com/cryptonoise/telemix.git}"
 REPO_BRANCH="${TELEMIX_BRANCH:-main}"
 RAW_SH_URL="${TELEMIX_RAW_URL:-https://raw.githubusercontent.com/cryptonoise/telemix/${REPO_BRANCH}/telemix.sh}"
@@ -323,7 +323,7 @@ install_ffmpeg() {  # тихая зависимость: без неё Telemix �
   else install_pkg "Ставлю зависимости" ffmpeg 2>/dev/null || install_pkg "Ставлю зависимости" ffmpeg-free 2>/dev/null || true; fi
 }
 install_ocr() {     # чтение надписей на заглушках; тоже необязательно
-  command -v tesseract >/dev/null 2>&1 && return 0
+  command -v tesseract >/dev/null 2>&1 && grep -qx rus <<<"$(tesseract --list-langs 2>&1)" && return 0   # без русского языка заглушки не читаются
   if [ "$PM" = apt ]; then install_pkg "Ставлю зависимости" --no-install-recommends tesseract-ocr tesseract-ocr-rus 2>/dev/null || true
   else install_pkg "Ставлю зависимости" tesseract tesseract-langpack-rus 2>/dev/null || true; fi
 }
